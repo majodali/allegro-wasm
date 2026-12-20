@@ -161,8 +161,9 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
       const op = head.name;
       if (v.args.length !== head.arity || op === "refuse") return { op: "refuse" };
       if (op === "if") return { op, args: [part(v.args[0]), part(v.args[1]), part(v.args[2])] };
-      if (op === "same" || op === "get") return { op, args: [part(v.args[0]), part(v.args[1])] };
-      if (op === "count" || op === "kind") return { op, args: [part(v.args[0])] };
+      if (op === "put") return { op, args: [part(v.args[0]), part(v.args[1]), part(v.args[2])] };
+      if (op === "same" || op === "get" || op === "key") return { op, args: [part(v.args[0]), part(v.args[1])] };
+      if (op === "count" || op === "kind" || op === "spelling") return { op, args: [part(v.args[0])] };
       if (op === "length" || op === "slice" || op === "join") return { op: "prim", name: op, args: v.args.map(part) };
       if (op === "also") {
         const first = value(v.args[0]);

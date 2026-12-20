@@ -9,7 +9,7 @@
 
 export type Mode = "numbers" | "bigint";
 
-const COMMON = `const { INEXACT, REFUSE, Sym, constants, kinds, properties } = HOST;
+const COMMON = `const { INEXACT, REFUSE, Sym, constants, kinds, property, properties, spelling } = HOST;
 function X() { throw INEXACT; }
 function R() { throw REFUSE; }
 
@@ -26,9 +26,10 @@ class Float { constructor(x) { this.x = x; } }
 class Code { constructor(code, arity) { this.code = code; this.arity = arity; } }
 function code(f, arity) { return f instanceof Code && f.arity === arity ? f.code : R(); }
 
-// A structure with keys has a property for each, and their names in order. A list has its items.
+// A structure with keys has a property for each, and their names in order. A list has its items: the
+// first of them, as many as its length. A longer list made from it may hold the same ones.
 class Structure {}
-class List extends Structure { constructor(items) { super(); this.items = items; } }
+class List extends Structure { constructor(items) { super(); this.items = items; this.length = items.length; } }
 function forced(o, name) {
   let v = o[name];
   if (v === undefined) R();
@@ -40,10 +41,36 @@ function get(o, k) {
   if (k instanceof Sym) return properties.has(k) ? forced(o, properties.get(k)) : R();
   const at = typeof k === "number" || typeof k === "bigint" ? Number(k) : -1;
   if (at < 0) R();
-  if (o instanceof List) return forced(o.items, at);
+  if (o instanceof List) return at < o.length ? forced(o.items, at) : R();
   return at < o.names.length ? forced(o, o.names[at]) : R();
 }
-function count(o) { return o instanceof List ? o.items.length : o instanceof Structure ? o.names.length : R(); }
+function count(o) { return o instanceof List ? o.length : o instanceof Structure ? o.names.length : R(); }
+function keyAt(o, place) {
+  const at = Number(place);
+  if (at < 0 || at >= count(o)) R();
+  return o instanceof List ? new List([]) : o.keys[at];
+}
+// A structure with some entries keyed and some not is the machine's.
+function added(o, k, v) {
+  if (k instanceof List && k.length === 0) {
+    if (!(o instanceof List)) R();
+    // The entry goes at the end of the same items where nothing has been added there yet.
+    const items = o.items.length === o.length ? o.items : o.items.slice(0, o.length);
+    items.push(v);
+    return new List(items);
+  }
+  if (!(k instanceof Sym) || count(o) > 0 && o instanceof List) R();
+  const s = new Structure();
+  const [names, keys] = o instanceof List ? [[], []] : [o.names, o.keys];
+  for (const name of names) s[name] = o[name];
+  const p = property(k);
+  const old = names.includes(p);
+  s.names = old ? names : [...names, p];
+  s.keys = old ? keys : [...keys, k];
+  s[p] = v;
+  return s;
+}
+function spelled(x) { return x instanceof Sym ? spelling(x) : R(); }
 function kind(x) {
   return x instanceof Sym ? kinds.symbol : x instanceof Structure ? kinds.structure : x instanceof Code ? kinds.function : kinds.bits;
 }

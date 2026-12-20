@@ -43,7 +43,7 @@ interface Made {
   readonly Thunk: new (f: () => unknown) => object;
   readonly Float: new (x: number) => { readonly x: number };
   readonly Structure: new () => { names?: string[]; keys?: Sym[]; [property: string]: unknown };
-  readonly List: new (items: unknown[]) => { readonly items: unknown[] };
+  readonly List: new (items: unknown[]) => { readonly items: unknown[]; readonly length: number };
   readonly F: (x: unknown) => unknown;
   /** The property an entry with this key has. */
   readonly property: (s: Sym) => string;
@@ -107,7 +107,7 @@ function given(k: Kernel, x: unknown, kind: Kind, made: Made): Value {
   if (x instanceof Sym) return new Quoted(x) as unknown as Value;
   if (x instanceof made.Structure) {
     const entry = (e: unknown): Value => given(k, made.F(e), "any", made);
-    if (x instanceof made.List) return k.structure(x.items.map((e) => [null, entry(e)] as const));
+    if (x instanceof made.List) return k.structure(x.items.slice(0, x.length).map((e) => [null, entry(e)] as const));
     return k.structure((x.keys as Sym[]).map((key, i) => [key as unknown as Value, entry(x[(x.names as string[])[i]])] as const));
   }
   const bytes = new Uint8Array(8);
@@ -128,6 +128,7 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
   let funcs: ReturnType<typeof lower>;
   const kindName = (name: string): V => (k.symbolData(name) as unknown as Quoted).inner;
   const kinds = { bits: kindName("bits"), symbol: kindName("symbol"), structure: kindName("structure"), function: kindName("function") };
+  const spelling = (s: Sym): string => bytesText(new TextEncoder().encode(s.fqn));
   const make = (mode: Mode): Made => {
     const { text, symbols } = emitJs(funcs, mode);
     const properties = new Map(symbols.map((s, i) => [s as Sym, `$${i}`] as const));
@@ -136,7 +137,7 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
       if (p === undefined) properties.set(s, (p = `$${properties.size}`));
       return p;
     };
-    return { ...new Function("HOST", text)({ INEXACT, REFUSE, Sym, constants: symbols, kinds, properties }), property } as Made;
+    return { ...new Function("HOST", text)({ INEXACT, REFUSE, Sym, constants: symbols, kinds, property, properties, spelling }), property } as Made;
   };
   const made: Partial<Record<Mode, Made>> = {};
   try {

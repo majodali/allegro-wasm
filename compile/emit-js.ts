@@ -157,6 +157,9 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       }
       case "count": return to(mode === "numbers" ? `count(${expr(n.args[0], "any", held)})` : `BigInt(count(${expr(n.args[0], "any", held)}))`, "int");
       case "kind": return to(`kind(${expr(n.args[0], "any", held)})`, "any");
+      case "spelling": return to(`spelled(${expr(n.args[0], "any", held)})`, "text");
+      case "key": return to(`keyAt(${expr(n.args[0], "any", held)}, ${expr(n.args[1], "int", held)})`, "any");
+      case "put": return to(`added(${expr(n.args[0], "any", held)}, ${expr(n.args[1], "any", held)}, ${put(n.args[2], held)})`, "any");
       case "if": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : ${expr(n.args[2], want, held)})`;
       case "claim": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : R())`;
       case "after": return `(${expr(n.args[0], "any", held)}, ${expr(n.args[1], want, held)})`;

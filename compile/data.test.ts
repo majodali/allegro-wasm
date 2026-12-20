@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { flatInput, nestedInput } from "../next/corpus/speed/programs.js";
 import { subjects } from "../survey/programs.js";
 import { compile } from "./index.js";
-import { chance, evaluated, reason, specialize, STEPS, subject, value, type Host } from "./support.js";
+import { chance, evaluated, reason, shown, specialize, STEPS, subject, value, type Host } from "./support.js";
 
 /** Runs a function both as written and specialized, on each of these. Gives how each was answered, the written one first. */
 function both(text: string, name: string, tries: readonly (readonly Host[])[], steps = 20_000n, slow: (args: readonly Host[]) => boolean = () => true): string[][] {
@@ -111,6 +111,40 @@ test("structures, symbols and functions are read as the kernel reads them", () =
   both(text, "folded", [[0n], [1n], [12n], [60n]]);
 });
 
+test("entries are put in, and keys read, as the kernel does", () => {
+  const text = [
+    "forever(n) => forever(n + 1)",
+    "range(n) => if n == 0 then [] else put(range(n - 1), [], n)",
+    "export two(n) =>\n  r = range(n)\n  a = put(r, [], \"a\")\n  b = put(r, [], \"b\")\n  [r, a, b, count(r), count(a), put(a, [], n), b]",
+    "export past(n) =>\n  r = range(n)\n  a = put(r, [], 7)\n  if count(a) > n then get(r, n) else 0",
+    "export over(s, k, x) =>\n  t = put(s, k, x)\n  [s, t, count(t), put(t, k, 5)]",
+    "export unread(s, x) => count(put(put(s, `a, forever(x)), `b, 1 / x))",
+    "export held(s, x) =>\n  v = forever(x)\n  count(put(s, `a, v))",
+    "export read(s, x) => put({a: 1, b: 2, c: 3}, `b, x / 0)[s]",
+    "export at(s, i) => key(s, i)",
+    "export name(s) => spelling(s)",
+    "export named(s, i) => spelling(key(s, i)) ++ \"!\"",
+    "export caught(s) => handle(s, `gone, f => [f, is_failure(f)])",
+    "",
+  ].join("\n");
+  const [a, b, ünused] = ["a", "b", "ünused"].map((symbol) => ({ symbol }));
+  const ab: Host = { entries: { a: 1n, b: "x" } };
+  both(text, "two", [[0n], [1n], [5n]]);
+  both(text, "past", [[0n], [3n]]);
+  both(text, "over", [ab, [], [1n], 3n, { entries: { b: true } }].flatMap((s) => [a, b, ünused, [], [1n], 1n].map((k) => [s, k, 9n] as Host[])));
+  both(text, "unread", [[ab, 0n], [[], 0n], [[1n], 0n], ["no", 0n]]);
+  both(text, "held", [[ab, 0n], [[], 0n], ["no", 0n]]);
+  both(text, "read", [[a, 1n], [b, 1n], [1n, 1n], [2n, 1n], [3n, 1n]]);
+  for (const name of ["at", "named"]) both(text, name, [ab, [], [5n, 6n], 3n, { entries: { ünused: 1n } }].flatMap((s) => [0n, 1n, 2n, -1n, "x"].map((i) => [s, i] as Host[])));
+  both(text, "name", [[a], [ünused], ["a"], [ab]]);
+  both(text, "caught", [[1n], [[]], [ab], [{ entries: { failure: { symbol: "gone" }, n: 1n } }], [{ entries: { failure: a } }], [{ entries: { n: 1n, failure: { symbol: "gone" } } }]]);
+  // A list made by adding to its end takes no copy for each.
+  const s = subject("grow(n, l) => if n == 0 then l else grow(n - 1, put(l, [], n))\nexport f(n) => count(grow(n, []))\n");
+  const answer = s.compiled("f").call([value(s.k, 300_000n)], STEPS);
+  assert.equal(answer.by, "numbers", answer.why);
+  assert.equal(shown(s.k, answer.value, answer.refuted), shown(s.k, value(s.k, 300_000n), false));
+});
+
 test("a thing put off in a loop reads the turn it was written in", () => {
   const text = "slow(n) => if n == 0 then 1 else slow(n - 1)\ncollect(n, l) =>\n  sq = n * slow(n)\n  if n == 0 then l else collect(n - 1, {head: sq + n, tail: l})\nexport f(n) => collect(n, {end: n})\nkeep(n, a, b) => if n == 0 then a else keep(n - 1, b, slow(n) + n)\nexport g(n) => keep(n, 0, 0)\n";
   both(text, "f", [[0n], [1n], [6n]]);
@@ -148,15 +182,15 @@ function program(below: (n: number) => number): string {
       case "int": return pick([
         () => `(${e("int")} ${pick(["+", "-", "*", "/", "%"])} ${e("int")})`, () => `(${e("int")} ${pick(["+", "-"])} ${e("int")})`, () => `count([${any()}, ${any()}])`, () => `bits.length(${e("text")})`,
         () => `get(${e("rec")}, \`n)`, () => `sum(${e("list")}, ${e("int")})`, () => `get([${e("int")}, ${e("int")}], ${pick(["0", "1", "1", e("int")])})`,
-        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`,
+        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`, () => `count(put([${any()}], [], ${any()}))`, () => `get(put([${e("int")}], [], ${e("int")}), 1)`,
       ])();
-      case "text": return pick([() => `(${e("text")} ++ ${e("text")})`, () => `int.text(${e("int")})`, () => `get(${e("rec")}, \`t)`, () => `bits.slice(${e("text")}, 0, ${pick(["0", "8", "8", "16"])})`, () => `spell(${e("list")})`])();
+      case "text": return pick([() => `(${e("text")} ++ ${e("text")})`, () => `int.text(${e("int")})`, () => `get(${e("rec")}, \`t)`, () => `bits.slice(${e("text")}, 0, ${pick(["0", "8", "8", "16"])})`, () => `spell(${e("list")})`, () => `spelling(${e("sym")})`])();
       case "bool": return pick([
-        () => `(${e("int")} ${pick(["==", "<", ">", "!="])} ${e("int")})`, () => `(${e("text")} == ${e("text")})`, () => `(${e("sym")} == ${e("sym")})`, () => `(get(${e("list")}, \`kind) == \`nil)`, () => `(${e("bool")} && ${e("bool")})`, () => `(${e("text")} == ${e("int")})`,
+        () => `(${e("int")} ${pick(["==", "<", ">", "!="])} ${e("int")})`, () => `(${e("text")} == ${e("text")})`, () => `(${e("sym")} == ${e("sym")})`, () => `(get(${e("list")}, \`kind) == \`nil)`, () => `(${e("bool")} && ${e("bool")})`, () => `(${e("text")} == ${e("int")})`, () => `is_failure(${any()})`,
       ])();
-      case "sym": return pick([() => `get(${e("rec")}, \`s)`, () => `kind(${any()})`, () => pick(ATOMS.sym)])();
+      case "sym": return pick([() => `get(${e("rec")}, \`s)`, () => `kind(${any()})`, () => `key(${e("rec")}, ${pick(["0", "1", "2", e("int")])})`, () => pick(ATOMS.sym)])();
       case "list": return pick([() => `cons(${e("int")}, ${e("list")})`, () => `map(${e("list")}, ${pick(["inc", "(y) => y * 2", "(y) => 7"])})`, () => `get(${e("list")}, \`tail)`, () => `build(${below(6)})`])();
-      case "rec": return `{n: ${e("int")}, t: ${e("text")}, s: ${e("sym")}, op: ${pick(["inc", "(y) => y - 3", "(y) => size({n: y, t: \"q\"}, y)"])}}`;
+      case "rec": return below(3) === 0 ? `put(${e("rec")}, ${pick(["`n", "`more"])}, ${e("int")})` : `{n: ${e("int")}, t: ${e("text")}, s: ${e("sym")}, op: ${pick(["inc", "(y) => y - 3", "(y) => size({n: y, t: \"q\"}, y)"])}}`;
     }
   };
   const body = (t: T, depth: number, given: Vars): string => {

@@ -30,6 +30,8 @@ export function needsOf(n: Node, memo: Map<Binding, Needs>): Needs {
     case "claim": case "after": return needsOf(n.args[0], memo);
     case "call": return all(n.args.filter((_, i) => n.callee.strict.has(i)));
     case "apply": return needsOf(n.args[0], memo);
+    // The entry put in is evaluated when it is read.
+    case "put": return all(n.args.slice(0, 2));
     case "let": return needsOf(n.body, memo);
     default: return all(n.args);
   }
@@ -73,6 +75,7 @@ export function givesOf(n: Node, f: Func, bound: (b: Binding) => Gives = (b) => 
     case "bound": return bound(n.binding);
     case "prim": return PRIMITIVES[n.name][1];
     case "count": return "int";
+    case "spelling": return "text";
     case "if": return meet(givesOf(n.args[1], f, bound, result), givesOf(n.args[2], f, bound, result));
     case "claim": case "after": return givesOf(n.args[1], f, bound, result);
     case "call": return result(n.callee);
@@ -107,6 +110,9 @@ function demands(funcs: readonly Func[]): Map<Func, Set<Kind>[]> {
   for (const f of funcs) each(f, (n) => {
     if (n.op === "prim") n.args.forEach((a, i) => ask(a, PRIMITIVES[n.name][0][i], f));
     if (n.op === "if" || n.op === "claim") ask(n.args[0], "bool", f);
+    if (n.op === "key") ask(n.args[1], "int", f);
+    // What is looked into may be of any kind, though where it is a number it is used as one.
+    if (/^(get|count|kind|key|put|spelling|apply)$/.test(n.op)) ask(partsOf(n)[0], "any", f);
     // Two values of any kinds may be compared: that tells nothing of either.
     if (n.op === "call") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.callee) as Set<Kind>[])[i]]));
   });

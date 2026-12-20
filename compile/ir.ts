@@ -27,7 +27,11 @@ export type Node =
   | { readonly op: "bound"; readonly binding: Binding }
   | { readonly op: "prim"; readonly name: string; readonly args: readonly Node[] }
   | { readonly op: "same" | "get"; readonly args: readonly [Node, Node] }
-  | { readonly op: "count" | "kind"; readonly args: readonly [Node] }
+  | { readonly op: "count" | "kind" | "spelling"; readonly args: readonly [Node] }
+  /** The key of the entry at a place: a symbol, or the empty structure where it has none. */
+  | { readonly op: "key"; readonly args: readonly [Node, Node] }
+  /** A structure with an entry added, or put in place of the one under its key. The entry, the third, is evaluated when first read. */
+  | { readonly op: "put"; readonly args: readonly [Node, Node, Node] }
   | { readonly op: "if"; readonly args: readonly [Node, Node, Node] }
   /** The second, once the first is known to be true. */
   | { readonly op: "claim"; readonly args: readonly [Node, Node] }

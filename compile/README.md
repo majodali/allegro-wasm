@@ -40,7 +40,7 @@ else c.reason;                       // why it stays on the machine
 
 ## Not compiled
 
-Effects, cells, modules and keys, fields, the outcome of a claim used as a value, a function
+Effects, `then` and the other primitives that order them, cells, modules and keys, fields, the outcome of a claim used as a value, a function
 inside another that reads its parameters or names, and primitives on texts other than
 `int.text` and the kernel's own.
 
@@ -56,13 +56,27 @@ inside another that reads its parameters or names, and primitives on texts other
 `npm test`, against the machine and the reference kernel: operations at their edges, the surveyed
 programs, 400 random programs over numbers and 300 over data, as written and specialized. The
 larger surveyed inputs, and the specialized random programs, are compared with the machine only.
-Eleven faults were put into the compiler on purpose. Three got past the tests at first; tests were
+
+`corpus.test.ts` uses Allegro's corpus, the 145 programs of `m1`, `m2` and `m3`:
+
+- Every program is run with its calls recorded, and each function called is compiled and called again
+  with what it was given (the first 20 calls of each). Of 314 functions, 244 are compiled. The other
+  70 perform effects or order them, use a claim's outcome as a value, or hold a private key.
+- A call answered by the machine must have a known reason: it refuses, or an argument or the answer
+  holds a function, waits, or carries the outcome of a claim.
+- 35 programs that only write lines are compiled whole, and give the lines they state.
+
+The three programs of `m4` are in the standard language, whose engine is not copied. They were run
+once in a copy of Allegro, against both kernels: every answer agreed. Most calls there go to the
+machine, because typed values carry fields and many functions are handed or give back functions.
+
+Twenty faults were put into the compiler on purpose. Four got past the tests at first; tests were
 added, and each is now caught.
 
 ## Measured
 
 `npm run bench`, 2026-12-20, Node 22, with nothing beside it: the second of two runs, which agree
-within about 20%.
+within about 20%. Measured before `key`, `put` and `spelling` were compiled.
 
 | Program | Machine | Compiled as written | Compiled specialized |
 |---|---|---|---|
