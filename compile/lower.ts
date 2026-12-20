@@ -2,10 +2,10 @@
 // scope is refused with the reason, and the function stays on the machine.
 //
 // The scope now: pure functions over integers, floats, truths, texts, symbols, structures and
-// functions. What a function reads of those around it is handed to it as more parameters. It reads the kernel's own classes, as the survey does.
+// functions, and the metadata fields these carry. What a function reads of those around it is handed to it as more parameters. It reads the kernel's own classes, as the survey does.
 
 import type { Kernel, Value } from "../next/kernel/interface.js";
-import { Bits, CellV, Decided, Expr, Fn, KernelPrim, Lazy, NameRef, Param, Prim, Quoted, Refuted, Struct, Sym, type V } from "../next/kernel/values.js";
+import { Bits, CellV, Decided, Expr, Fn, KernelPrim, Lazy, NameRef, Param, Prim, Quoted, Refuted, RULES, Struct, Sym, Writer, type V } from "../next/kernel/values.js";
 import { shipped } from "../next/prims/index.js";
 import { infer } from "./infer.js";
 import { Binding, Func, partsOf, PRIMITIVES, Unsupported, type Node } from "./ir.js";
@@ -26,7 +26,7 @@ export const bytesText = (bytes: Uint8Array): string => {
 const ANYWHERE = {};
 
 type Scope = NameRef["scope"];
-type Named = Binding | { readonly fn: Fn; readonly env: Env | undefined } | { readonly tied: V; readonly env: Env };
+type Named = Binding | { readonly fn: Fn; readonly env: Env | undefined } | { readonly tied: V; readonly env: Env; /** What the kernel evaluates to it. */ readonly source: V };
 /** What is in scope: the names of a block written in a function, a function's parameters, or a scope of the program around them. */
 type Env =
   | { readonly names: Map<Sym, Named>; readonly outer: Env | undefined }
@@ -50,8 +50,19 @@ const value = (v: V): V => {
   }
 };
 
-/** The functions compiled together: the first is the one asked for. */
-export function lower(k: Kernel, root: Fn): readonly Func[] {
+/** What is worked out, through what stands for it; undefined where it is not. */
+const workedOut = (v: V | undefined): V | undefined => {
+  while (v !== undefined && ((v instanceof Lazy && v.done) || (v instanceof CellV && v.filled))) v = v.value;
+  return v;
+};
+/** True where no primitive hands a field on: its rule gives nothing, whatever it is told. Compiled code knows no other rule. */
+export const droppedByAll = (field: Sym): boolean => {
+  const gives = workedOut(RULES.get(field)?.body);
+  return gives instanceof Struct && gives.entries.length === 0 && gives.fields === undefined;
+};
+
+/** The functions compiled together: the first is the one asked for. `fields`: they may be given values that carry some. */
+export function lower(k: Kernel, root: Fn, fields = false): readonly Func[] {
   const funcs: Func[] = [];
   /** One function of the kernel may stand in two places, and read other things in each. */
   const made = new Map<Fn, Map<object | undefined, Func>>();
@@ -77,7 +88,7 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
     return f;
   };
   /** A value of the program around the function, or a structure that reads nothing: one for all that use it. */
-  const [names, structures, putOff] = [new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>()];
+  const [names, structures, carriers, putOff] = [new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>()];
   /** Where a value put off is read: in its own scope, and then where it stands. One place for each, so that it is compiled once. */
   const scopes = new Map<Lazy, Map<object | undefined, Env>>();
   const scopeOf = (v: Lazy, env: Env | undefined): Env => {
@@ -97,10 +108,11 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
     }
     return undefined;
   };
-  const constantOf = (constants: Map<V, Node>, v: V, name: string, body: (f: Func) => Node): Node => {
+  const constantOf = (constants: Map<V, Node>, v: V, name: string, body: (f: Func) => Node, source?: V): Node => {
     let n = constants.get(v);
     if (n === undefined) {
       const f = new Func(funcs.length, name, 0, true);
+      f.source = source;
       funcs.push(f);
       constants.set(v, (n = { op: "constant", func: f }));
       pending.push(() => { f.body = body(f); });
@@ -119,6 +131,7 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
       if (--room < 0) return false;
       const v = value(v0);
       if (v instanceof Lazy) return free(v.value, scopeOf(v, at));
+      if ((v instanceof Bits || v instanceof Struct || v instanceof Fn) && v.fields !== undefined && ![...v.fields.values()].every((x) => free(x, at))) return false;
       if (v instanceof Param) {
         if (own.has(v)) return true;
         const p = paramOf(v, at);
@@ -150,7 +163,20 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
   const asValue = (fn: Fn, env: Env | undefined, name: string, from: Func): Node => {
     const func = funcOf(fn, env, name);
     func.asValue = true;
-    return use({ op: "function", func, args: [] }, func, from, fn, env);
+    return carrying(fn, use({ op: "function", func, args: [] }, func, from, fn, env), env, from);
+  };
+  const writes = (field: Sym, x: Node, held: Node): Node => {
+    if (!droppedByAll(field)) throw new Unsupported("a field has a rule that may hand it on");
+    fields = true;
+    return { op: "write", field, args: [x, held] };
+  };
+  /** What a value of the program carries, written on it. */
+  const carrying = (v: Bits | Struct | Fn, content: Node, env: Env | undefined, f: Func): Node =>
+    [...(v.fields ?? [])].reduce<Node>((x, [field, held]) => writes(field, x, node(held, env, f)), content);
+  /** What the kernel evaluates to a value that stands in a scope of the program; undefined where it stands in a function. */
+  const sourceOf = (v: V, env: Env | undefined): V | undefined => {
+    if (env === undefined) return v;
+    return "scope" in env && env.outer === undefined ? new Lazy(v, env.scope) : undefined;
   };
 
   const look = (s: Sym, env: Env | undefined): Named | undefined => {
@@ -171,7 +197,7 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
       const b = s.bindings.get(name);
       if (b === undefined) continue;
       const [to, env] = [value(b.value), { scope: s }];
-      return to instanceof Fn ? { fn: to, env } : { tied: to, env };
+      return to instanceof Fn ? { fn: to, env } : { tied: to, env, source: new NameRef(s, name) };
     }
     return undefined;
   };
@@ -196,6 +222,17 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
     return undefined;
   };
 
+  /** A primitive by whatever name it is called, where what is called surely is one. */
+  const primitiveOf = (v: V, env: Env | undefined): V => {
+    if (v instanceof Param) {
+      const p = paramOf(v, env);
+      return p !== undefined && "given" in p ? primitiveOf(value(p.given), undefined) : v;
+    }
+    if (!(v instanceof Sym || v instanceof NameRef)) return v;
+    const n = v instanceof Sym ? look(v, env) : tiedTo(v.scope, v.sym);
+    return n !== undefined && "tied" in n && (n.tied instanceof Prim || n.tied instanceof KernelPrim) ? n.tied : v;
+  };
+
   const node = (v0: V, env: Env | undefined, f: Func): Node => {
     if (++nodes > LARGEST) throw new Unsupported("it is too large");
     if (++depth > 1_000) throw new Unsupported("it is nested too deep");
@@ -206,8 +243,14 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
     }
   };
   const nodeOf = (v: V, env: Env | undefined, f: Func): Node => {
+    if ((v instanceof Bits || v instanceof Struct) && v.fields !== undefined) {
+      const x = carrying(v, contentOf(v, env, f), env, f);
+      return closed(x) ? constantOf(carriers, v, "a value with fields", () => x, sourceOf(v, env)) : x;
+    }
+    return contentOf(v, env, f);
+  };
+  const contentOf = (v: V, env: Env | undefined, f: Func): Node => {
     if (v instanceof Bits) {
-      if (v.fields !== undefined) throw new Unsupported("a value carries fields");
       if (v.bitLength === 1) return { op: "truth", value: (v.bytes[0] & 1) === 1 };
       if (v.bitLength === 64) return { op: "word", bits: new DataView(v.bytes.buffer, v.bytes.byteOffset, 8).getBigInt64(0) };
       if (!v.whole) throw new Unsupported("it holds bits that are no whole bytes");
@@ -228,23 +271,22 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
     if (v instanceof NameRef || v instanceof Sym) {
       const [n, name] = v instanceof Sym ? [named(v, env), v.fqn] : [tied(v.scope, v.sym), v.sym.fqn];
       if ("fn" in n) return asValue(n.fn, n.env, name, f);
-      if ("tied" in n) return constantOf(names, n.tied, name, (f) => node(n.tied, n.env, f));
+      if ("tied" in n) return constantOf(names, n.tied, name, (f) => node(n.tied, n.env, f), n.source);
       return f.reads({ owner: n.owner, from: worked(n) });
     }
     if (v instanceof Quoted) return { op: "symbol", symbol: v.inner };
     if (v instanceof Fn) return asValue(v, env, "unnamed", f);
     if (v instanceof Struct) {
-      if (v.fields !== undefined) throw new Unsupported("a value carries fields");
       const keys = v.entries.map(([key]) => (key === null ? null : value(key)));
       const keyed = keys.length > 0 && keys[0] !== null;
       if (keys.some((key) => (key === null) === keyed)) throw new Unsupported("a structure has entries with a key and without");
       if (keyed && (new Set(keys).size !== keys.length || !keys.every((key) => key instanceof Sym))) throw new Unsupported("a structure's keys are not symbols, each once");
       const s: Node = { op: "structure", keys: keyed ? (keys as Sym[]) : undefined, args: v.entries.map(([, e]) => node(e, env, f)) };
-      return closed(s) ? constantOf(structures, v, "a structure", () => s) : s;
+      return closed(s) ? constantOf(structures, v, "a structure", () => s, v.fields === undefined ? sourceOf(v, env) : undefined) : s;
     }
     if (!(v instanceof Expr)) throw new Unsupported("it handles a primitive, a key or a cell as a value");
 
-    const head = value(v.fn);
+    const head = primitiveOf(value(v.fn), env);
     const part = (x: V): Node => node(x, env, f);
     if (head instanceof Prim) {
       const d = head.declaration;
@@ -258,6 +300,11 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
       if (v.args.length !== head.arity || op === "refuse") return { op: "refuse" };
       if (op === "if") return { op, args: [part(v.args[0]), part(v.args[1]), part(v.args[2])] };
       if (op === "put") return { op, args: [part(v.args[0]), part(v.args[1]), part(v.args[2])] };
+      if (head instanceof Writer) return writes(head.field, part(v.args[0]), part(v.args[1]));
+      if (op === "carried") {
+        fields = true;
+        return { op, args: [part(v.args[0]), part(v.args[1]), part(v.args[2])] };
+      }
       if (op === "same" || op === "get" || op === "key") return { op, args: [part(v.args[0]), part(v.args[1])] };
       if (op === "count" || op === "kind" || op === "spelling") return { op, args: [part(v.args[0])] };
       if (op === "length" || op === "slice" || op === "join") return { op: "prim", name: op, args: v.args.map(part) };
@@ -316,6 +363,7 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
       }
     }
   }
+  for (const f of funcs) f.fields = fields;
   infer(funcs);
   return funcs;
 }

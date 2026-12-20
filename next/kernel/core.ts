@@ -12,7 +12,7 @@ import type { Cell, ClaimRecord, Declaration, Entry, Kernel, KeyDescription, Kin
 import { InterfaceError } from "./interface.js";
 import { sha256Text } from "./hash.js";
 import { walked, type Walk } from "./walk.js";
-import { Bits, CellV, Decided, Expr, Fn, INSPECT, KERNEL_PRIMITIVES, KernelPrim, Key, Lazy, NameRef, Param, Prim, Quoted, Refuted, Struct, Sym, Writer } from "./values.js";
+import { Bits, CellV, Decided, Expr, Fn, INSPECT, KERNEL_PRIMITIVES, KernelPrim, Key, Lazy, NameRef, Param, Prim, Quoted, Refuted, RULES, Struct, Sym, Writer } from "./values.js";
 import type { Binding, Group, ScopeV, V } from "./values.js";
 
 /** The state and the functions of one kernel that are no evaluation. */
@@ -1469,6 +1469,7 @@ export const createCore = () => {
     if (why !== undefined) return new Refuted(`the function cannot be the rule of the field ${name.fqn}: ${why}`, ruleGiven);
     const writer = new Writer(name);
     fields.set(name, { name, owner: by, rule, writer });
+    RULES.set(name, rule);
     return writer;
   };
 

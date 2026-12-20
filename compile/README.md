@@ -1,7 +1,7 @@
 # The compiler
 
 Steps 2 and 3 of the plan: a pure function over integers, floats, truths, texts, symbols,
-structures and functions, compiled to JavaScript.
+structures and functions, and over values that carry metadata fields, compiled to JavaScript.
 
 ```ts
 const c = compile(kernel, f);        // a composed function, as written or as `specialize` made it
@@ -37,6 +37,22 @@ else c.reason;                       // why it stays on the machine
 - A function made by a call before holds what that call was given. What of that is still put off is read
   in the scope it was written in, and worked out at most once.
 
+## Values that carry fields
+
+- Where its kind is open, a value that carries fields is held as a `Carrying`: the value, and what it
+  carries. What is held as a plain number, float, truth or text carries nothing.
+- So a parameter is held plainly only where that loses nothing: either all that is done with it is work
+  by primitives, which hand no field on, or nothing handed to it can carry a field.
+- What a field holds is put off, and worked out at most once, when first read.
+- A function that neither writes nor reads fields is compiled as if there were none. Handed a value that
+  carries some, it is compiled once more, for such values.
+- What was handed over and is answered as it was goes back as the kernel's own value. So does a type
+  bound to a name. A typed answer may therefore hold a type with functions in it.
+- Only a field whose rule gives nothing is compiled. Both fields of the standard language, `type` and
+  `error`, have that rule. Any other is the machine's. The kernel copy keeps each field's rule where the
+  compiler can read it.
+- A field must be registered before a function that writes it is compiled: its writer is found by its name.
+
 ## Left to the machine
 
 - **Deep recursion.** The host's stack is about 1 MB. `spell` over 4,096 letters does not fit.
@@ -45,8 +61,8 @@ else c.reason;                       // why it stays on the machine
 
 ## Not compiled
 
-Effects, `then` and the other primitives that order them, cells, modules and keys, fields, the outcome
-of a claim used as a value, `apply`, `symbol`, `carried`, a binding that reads itself other than through a
+Effects, `then` and the other primitives that order them, cells, modules and keys, fields with another rule, the outcome
+of a claim used as a value, `apply`, `symbol`, a binding that reads itself other than through a
 function, and primitives on texts other than `int.text` and the kernel's own.
 
 A function handed in from outside, or in the answer, is not taken yet: such a call goes to the machine.
@@ -61,7 +77,7 @@ A function handed in from outside, or in the answer, is not taken yet: such a ca
 ## Checked
 
 `npm test`, against the machine and the reference kernel: operations at their edges, the surveyed
-programs, 400 random programs over numbers and 300 over data, as written and specialized. The
+programs, 400 random programs over numbers, 300 over data and 600 functions over fields, as written and specialized. The
 larger surveyed inputs, and the specialized random programs, are compared with the machine only.
 
 `corpus.test.ts` uses Allegro's corpus, the 145 programs of `m1`, `m2` and `m3`:
@@ -74,12 +90,15 @@ larger surveyed inputs, and the specialized random programs, are compared with t
 - 35 programs that only write lines are compiled whole, and give the lines they state.
 
 The three programs of `m4` are in the standard language, whose engine is not copied. They were run
-once in a copy of Allegro, against both kernels: every answer agreed. Most calls there go to the
-machine, because typed values carry fields and many functions are handed or give back functions.
+in a copy of Allegro, against both kernels: every answer agreed. Of 148 functions, 71 are compiled, and
+they answer 446 of 838 calls. In all the other 392 an argument holds a function that is read, as a type
+holds its methods.
 
-Thirty-one faults were put into the compiler on purpose. Nine got past the tests at first. Tests were
-added for seven, and each is now caught. The other two change which scope is looked in first for what
-was put off in a call before: in the tests and the corpus the two scopes never hold the same thing.
+76 faults were put into the compiler on purpose, 45 of them in what handles fields. Tests were added
+for those that got past at first, and all but five are now caught. Those five change what happens in
+cases that neither the tests nor the corpus were found to reach: which of two scopes is looked in first
+for what was put off (two), a value whose field reads a parameter around it, a structure inside something
+put off, and a name hidden by another of the same name.
 
 ## Measured
 

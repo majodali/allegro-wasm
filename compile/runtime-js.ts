@@ -165,4 +165,35 @@ function intSeen(a, b, f) {
 `,
 };
 
-export const runtime = (mode: Mode): string => COMMON + OWN[mode];
+// Put before code that may meet fields, and no other. A value that carries some is held, where its kind
+// is "any", as a Carrying: the value, one field, and the fields written before it. What is held as an
+// integer, a float, a truth or a text carries nothing. `from` is what the kernel has for a value: one
+// that is answered goes back as that, with whatever is in it.
+const FIELDS = `const { sources } = HOST;
+class Carrying { constructor(value, name, held, rest) { this.value = value; this.name = name; this.held = held; this.rest = rest; this.from = undefined; } }
+function U(x) { return x instanceof Carrying ? x.value : x; }
+function heldAt(x, name) {
+  for (let c = x instanceof Carrying ? x : undefined; c !== undefined; c = c.rest) if (c.name === name) return c.held;
+  return undefined;
+}
+function heldIn(x, name) { return name instanceof Sym ? F(heldAt(x, name)) : R(); }
+// A field written again keeps its place among the others.
+function again(x, name, held) { return x.name === name ? new Carrying(x.value, name, held, x.rest) : new Carrying(x.value, x.name, x.held, again(x.rest, name, held)); }
+function carry(x, name, held) {
+  if (x instanceof Sym) R();
+  if (!(x instanceof Carrying)) return new Carrying(x, name, held, undefined);
+  return heldAt(x, name) === undefined ? new Carrying(x.value, name, held, x) : again(x, name, held);
+}
+function carrySeen(x, name, held) { return x === undefined || x instanceof Sym ? undefined : carry(x, name, held); }
+function heldSeen(x, name, otherwise) {
+  if (x === undefined) return undefined;
+  const held = heldAt(x, name);
+  return held === undefined ? otherwise : seen(held);
+}
+function from(x, v) {
+  if ((x instanceof Structure || x instanceof Carrying || x instanceof Code) && x.from === undefined) x.from = v;
+  return x;
+}
+`;
+
+export const runtime = (mode: Mode, fields: boolean): string => COMMON + OWN[mode] + (fields ? FIELDS : "");

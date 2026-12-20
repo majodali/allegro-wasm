@@ -33,6 +33,10 @@ export type Node =
   /** A structure with an entry added, or put in place of the one under its key. The entry, the third, is evaluated when first read. */
   | { readonly op: "put"; readonly args: readonly [Node, Node, Node] }
   | { readonly op: "if"; readonly args: readonly [Node, Node, Node] }
+  /** The first, carrying a field. What the field holds, the second, is evaluated when first read. */
+  | { readonly op: "write"; readonly field: object; readonly args: readonly [Node, Node] }
+  /** What the first carries in the field the second names, or the third where it carries none. */
+  | { readonly op: "carried"; readonly args: readonly [Node, Node, Node] }
   /** The second, once the first is known to be true. */
   | { readonly op: "claim"; readonly args: readonly [Node, Node] }
   /** The second, once the first has a value. */
@@ -49,6 +53,8 @@ export type Node =
 export class Binding {
   value!: Node;
   kind: Kind = "any";
+  /** True where its value may carry fields. */
+  carries = false;
   constructor(readonly id: number, readonly name: string, readonly owner: Func) {}
 }
 
@@ -67,6 +73,13 @@ export class Func {
   readonly lazy = new Set<number>();
   /** True where it is used as a value: what calls it is then not all known. */
   asValue = false;
+  /** True where the functions compiled together may meet values that carry fields. */
+  fields = false;
+  /** The parameters whose value may carry fields, by place, and whether its result may. */
+  readonly carries = new Set<number>();
+  resultCarries = false;
+  /** For a constant: what the kernel evaluates to the same value, where that is known. */
+  source: object | undefined = undefined;
   constructor(readonly id: number, readonly name: string, readonly arity: number, /** True for a constant. */ readonly constant: boolean) {
     this.params = Array.from({ length: arity }, () => "any");
     this.strict = new Set(this.params.keys());

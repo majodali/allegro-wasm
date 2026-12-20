@@ -165,6 +165,8 @@ export class Writer extends KernelPrim {
     super("write", 2);
   }
 }
+/** The rule each field was registered with, by the field's symbol, for what compiles functions to read. */
+export const RULES = new WeakMap<Sym, Fn>();
 /** A missing value, filled once. `source` is the capability whose answer it will hold, where one made it. */
 export class CellV {
   filled = false;

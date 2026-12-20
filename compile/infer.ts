@@ -32,8 +32,9 @@ export function needsOf(n: Node, memo: Map<Binding, Needs>): Needs {
     case "claim": case "after": return needsOf(n.args[0], memo);
     case "call": return all(n.args.filter((_, i) => n.callee.strict.has(i)));
     case "apply": return needsOf(n.args[0], memo);
-    // The entry put in is evaluated when it is read.
-    case "put": return all(n.args.slice(0, 2));
+    // The entry put in is evaluated when it is read, and what a field holds too.
+    case "write": return needsOf(n.args[0], memo);
+    case "carried": case "put": return all(n.args.slice(0, 2));
     case "let": return needsOf(n.body, memo);
     default: return all(n.args);
   }
@@ -87,13 +88,49 @@ export function givesOf(n: Node, f: Func, bound: (b: Binding) => Gives = (b) => 
   }
 }
 
-/** The kinds each parameter is used as, through the bindings and the calls it is handed to. */
-function demands(funcs: readonly Func[]): Map<Func, Set<Kind>[]> {
-  const of = new Map(funcs.map((f) => [f, f.params.map(() => new Set<Kind>())] as const));
-  const asked = new Map<Binding, Set<Kind>>();
-  const ask = (n: Node, kind: Kind, f: Func): boolean => {
+/** True where an expression's value may carry fields. A primitive's result carries none: no other rule is compiled. */
+export function carriesOf(n: Node, f: Func): boolean {
+  if (!f.fields) return false;
+  switch (n.op) {
+    case "write": case "carried": case "get": case "apply": return true;
+    case "param": return f.carries.has(n.index);
+    case "bound": return n.binding.carries;
+    case "call": return n.callee.resultCarries;
+    case "constant": return n.func.resultCarries;
+    case "if": return carriesOf(n.args[1], f) || carriesOf(n.args[2], f);
+    case "claim": case "after": return carriesOf(n.args[1], f);
+    case "let": return carriesOf(n.body, f);
+    default: return false;
+  }
+}
+/** From "nothing carries a field" up, until nothing changes. What is called from outside may be given anything. */
+function findCarries(funcs: readonly Func[]): void {
+  for (const f of funcs) if (f === funcs[0] || f.asValue) for (let i = 0; i < f.arity; i++) f.carries.add(i);
+  for (let changed = true; changed; ) {
+    changed = false;
+    const hand = (to: Func, first: number, args: readonly Node[], from: Func): void => args.forEach((a, i) => {
+      if (!to.carries.has(first + i) && carriesOf(a, from)) changed = to.carries.add(first + i) !== undefined;
+    });
+    for (const f of funcs) {
+      each(f, (n) => {
+        if (n.op === "call") hand(n.callee, 0, n.args, f);
+        if (n.op === "function") hand(n.func, n.func.arity, n.args, f);
+        if (n.op === "bound" && !n.binding.carries && carriesOf(n.binding.value, f)) changed = n.binding.carries = true;
+      });
+      if (!f.resultCarries && carriesOf(f.body, f)) changed = f.resultCarries = true;
+    }
+  }
+}
+
+/** What a value is used as: of a kind, or "whole", where what it carries may be seen again. */
+type Use = Kind | "whole";
+/** What each parameter is used as, through the bindings and the calls it is handed to. */
+function demands(funcs: readonly Func[]): Map<Func, Set<Use>[]> {
+  const of = new Map(funcs.map((f) => [f, f.params.map(() => new Set<Use>())] as const));
+  const asked = new Map<Binding, Set<Use>>();
+  const ask = (n: Node, kind: Use, f: Func): boolean => {
     if (n.op === "param") {
-      const s = (of.get(f) as Set<Kind>[])[n.index];
+      const s = (of.get(f) as Set<Use>[])[n.index];
       return !s.has(kind) && s.add(kind) !== undefined;
     }
     if (n.op === "bound") {
@@ -108,16 +145,23 @@ function demands(funcs: readonly Func[]): Map<Func, Set<Kind>[]> {
     if (n.op === "claim" || n.op === "after") return ask(n.args[1], kind, f);
     return n.op === "let" && ask(n.body, kind, f);
   };
-  const handed: [arg: Node, from: Func, to: Set<Kind>][] = [];
+  const handed: [arg: Node, from: Func, to: Set<Use>][] = [];
+  for (const f of funcs) if (f.fields) {
+    ask(f.body, "whole", f);
+    each(f, (n) => {
+      const kept = n.op === "structure" || n.op === "write" ? n.args : n.op === "put" ? [n.args[2]] : n.op === "carried" ? [n.args[0], n.args[2]] : n.op === "apply" ? n.args.slice(1) : [];
+      for (const a of kept) ask(a, "whole", f);
+    });
+  }
   for (const f of funcs) each(f, (n) => {
     if (n.op === "prim") n.args.forEach((a, i) => ask(a, PRIMITIVES[n.name][0][i], f));
     if (n.op === "if" || n.op === "claim") ask(n.args[0], "bool", f);
     if (n.op === "key") ask(n.args[1], "int", f);
     // What is looked into may be of any kind, though where it is a number it is used as one.
-    if (/^(get|count|kind|key|put|spelling|apply)$/.test(n.op)) ask(partsOf(n)[0], "any", f);
+    if (/^(get|count|kind|key|put|spelling|apply|carried)$/.test(n.op)) ask(partsOf(n)[0], "any", f);
     // Two values of any kinds may be compared: that tells nothing of either.
-    if (n.op === "call") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.callee) as Set<Kind>[])[i]]));
-    if (n.op === "function") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.func) as Set<Kind>[])[n.func.arity + i]]));
+    if (n.op === "call") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.callee) as Set<Use>[])[i]]));
+    if (n.op === "function") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.func) as Set<Use>[])[n.func.arity + i]]));
   });
   for (let changed = true; changed; ) {
     changed = false;
@@ -133,8 +177,14 @@ function demands(funcs: readonly Func[]): Map<Func, Set<Kind>[]> {
 export function harmless(n: Node, f: Func): boolean {
   switch (n.op) {
     case "word": case "text": case "truth": case "symbol": case "function": case "structure": return true;
-    case "constant": return n.func.body.op === "structure" || (n.func.body.op === "constant" && n.func.body.func !== n.func && harmless(n.func.body, f));
+    case "constant": return n.func.body.op === "structure" || (n.func.body.op === "write" && harmless(n.func.body, n.func)) || (n.func.body.op === "constant" && n.func.body.func !== n.func && harmless(n.func.body, f));
     case "param": return !f.lazy.has(n.index);
+    // A symbol carries no field: writing one on it is refused.
+    case "write": {
+      const x = n.args[0];
+      const plain = x.op === "constant" ? x.func.body.op === "structure" : /^(word|text|truth|structure|function)$/.test(x.op) || ((x.op === "prim" || x.op === "param") && givesOf(x, f) !== "any");
+      return plain && harmless(x, f);
+    }
     case "bound": return harmless(n.binding.value, f);
     case "prim":
       return /^(int\.(add|sub|mul|neg|lt|gt|le|ge|float|text)|float\.(add|sub|mul|div|lt|gt|le|ge|eq)|length|join)$/.test(n.name) &&
@@ -150,13 +200,16 @@ const fits = (n: Node, kind: Kind, f: Func): boolean => {
 
 export function infer(funcs: readonly Func[]): void {
   findStrict(funcs);
+  if (funcs[0].fields) findCarries(funcs);
   const uses = demands(funcs);
   const sites: [callee: Func, args: readonly Node[], from: Func, first: number][] = [];
   const bindings = new Map<Binding, Func>();
   for (const f of funcs) {
     f.params.forEach((_, i) => {
-      const u = [...(uses.get(f) as Set<Kind>[])[i]];
-      f.params[i] = u.length === 1 ? u[0] : "any";
+      const all = (uses.get(f) as Set<Use>[])[i];
+      const u = [...all].filter((x) => x !== "whole");
+      // Held as one kind, a value carries nothing.
+      f.params[i] = u.length === 1 && !(all.has("whole") && f.carries.has(i)) ? u[0] : "any";
       // Whoever calls it as a value does not know what it needs.
       if (f.asValue && i < f.arity && !f.strict.has(i)) f.lazy.add(i);
     });

@@ -37,18 +37,22 @@ export function value(k: Kernel, x: Host): Value {
   else d.setFloat64(0, x);
   return k.bits(b);
 }
-/** A value as text, to compare: its bits, and the entries of a structure, each evaluated. */
-export function shown(k: Kernel, v: Value, refuted: boolean): string {
+/** A value as text, to compare: its bits, the entries of a structure, each evaluated, and the fields it carries. What fields carry in turn is shown two deep: a type may be its own. */
+export function shown(k: Kernel, v: Value, refuted: boolean, deep = 2): string {
   if (refuted) return "refuted";
   const kind = k.kind(v);
-  if (kind === "bits") return `${k.bitsOf(v).bitLength}:${Buffer.from(k.bitsOf(v).bytes).toString("hex")}`;
-  if (kind === "symbol") return `\`${k.symbolName(v)}`;
-  if (kind !== "structure") return kind;
-  return `{${k.entriesOf(v).map(([key, e]) => {
+  const part = (e: Value, deep: number): string => {
     const r = k.evaluate(e, STEPS);
     if (!r.refuted && r.ended !== "complete") throw new Error(`an entry ${r.ended}`);
-    return `${key === null ? "" : `${k.symbolName(key)}: `}${shown(k, k.current(r.value), r.refuted)}`;
-  }).join(", ")}}`;
+    return shown(k, k.current(r.value), r.refuted, deep);
+  };
+  const names = kind === "bits" || kind === "structure" || kind === "composed-function" ? k.fieldsOf(v).filter((n) => !k.symbolName(n).startsWith("kernel.")) : [];
+  // In the order of their names: `specialize` may change the order they were written in, which no program sees.
+  const carried = names.sort((a, b) => (k.symbolName(a) < k.symbolName(b) ? -1 : 1)).map((n) => `@${k.symbolName(n)}${deep === 0 ? "" : ` ${part(k.field(v, n)!, deep - 1)}`}`).join("");
+  if (kind === "bits") return `${k.bitsOf(v).bitLength}:${Buffer.from(k.bitsOf(v).bytes).toString("hex")}${carried}`;
+  if (kind === "symbol") return `\`${k.symbolName(v)}`;
+  if (kind !== "structure") return kind + carried;
+  return `{${k.entriesOf(v).map(([key, e]) => `${key === null ? "" : `${k.symbolName(key)}: `}${part(e, deep)}`).join(", ")}}${carried}`;
 }
 
 export function evaluated(k: Kernel, f: Value, args: readonly Host[]): string {

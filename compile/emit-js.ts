@@ -6,7 +6,7 @@
 //   "bigint"   a BigInt, wrapped to 64 bits after each operation: always right, and slower.
 // What refuses throws REFUSE. Whoever runs the code takes both up (index.ts).
 
-import { givesOf, harmless, needsOf, type Needs } from "./infer.js";
+import { carriesOf, givesOf, harmless, needsOf, type Needs } from "./infer.js";
 import { partsOf, PRIMITIVES, Unsupported, type Binding, type Func, type Kind, type Node } from "./ir.js";
 import { runtime, type Mode } from "./runtime-js.js";
 
@@ -99,7 +99,7 @@ class Shared {
 /** A function as a value: whoever calls it hands over values of any kind, or what evaluates them. */
 function codeOf(f: Func, captured: readonly string[]): string {
   const own = Array.from({ length: f.arity }, (_, i) => `e${i}`);
-  const args = own.map((e, i) => (f.lazy.has(i) ? e : as(`F(${e})`, "any", f.params[i])));
+  const args = own.map((e, i) => (f.lazy.has(i) ? e : as(f.params[i] !== "any" && f.carries.has(i) ? `U(F(${e}))` : `F(${e})`, "any", f.params[i])));
   return `new Code((${own.join(", ")}) => ${as(`f${f.id}(${[...args, ...captured].join(", ")})`, f.result, "any")}, ${f.arity})`;
 }
 
@@ -119,9 +119,13 @@ function func(f: Func, mode: Mode, shared: Shared): string {
 
   const giving = (n: Node): Kind | "word" | undefined => givesOf(n, f);
 
+  /** Code of a value without the fields it may carry. */
+  const content = (n: Node, code: string): string => (carriesOf(n, f) ? `U(${code})` : code);
+  const bare = (n: Node, held: Held): string => content(n, expr(n, "any", held));
+
   /** An expression evaluated, as code of this kind. */
   const expr = (n: Node, want: Kind, held: Held): string => {
-    const to = (code: string, from: Kind): string => as(code, from, want);
+    const to = (code: string, from: Kind): string => as(from === "any" && want !== "any" ? content(n, code) : code, from, want);
     switch (n.op) {
       case "word": return literal(n.bits, want, mode);
       case "text": return to(quoted(n.bytes), "text");
@@ -151,27 +155,34 @@ function func(f: Func, mode: Mode, shared: Shared): string {
         if (kind === "int" || kind === "text" || kind === "bool") return to(`(${expr(a, kind, held)} === ${expr(b, kind, held)})`, "bool");
         // Equality is of bits: zero is not minus zero, and what is not a number is itself.
         if (kind === "float") return to(`Object.is(${expr(a, kind, held)}, ${expr(b, kind, held)})`, "bool");
-        return to(`same(${expr(a, "any", held)}, ${expr(b, "any", held)})`, "bool");
+        return to(`same(${bare(a, held)}, ${bare(b, held)})`, "bool");
       }
       case "get": {
         const [o, key] = n.args;
         if (key.op === "symbol") {
           const i = shared.symbol(key.symbol);
           shared.read.add(i);
-          return to(`get${i}(${expr(o, "any", held)})`, "any");
+          return to(`get${i}(${bare(o, held)})`, "any");
         }
-        return to(`get(${expr(o, "any", held)}, ${expr(key, "any", held)})`, "any");
+        return to(`get(${bare(o, held)}, ${bare(key, held)})`, "any");
       }
-      case "count": return to(mode === "numbers" ? `count(${expr(n.args[0], "any", held)})` : `BigInt(count(${expr(n.args[0], "any", held)}))`, "int");
-      case "kind": return to(`kind(${expr(n.args[0], "any", held)})`, "any");
-      case "spelling": return to(`spelled(${expr(n.args[0], "any", held)})`, "text");
-      case "key": return to(`keyAt(${expr(n.args[0], "any", held)}, ${expr(n.args[1], "int", held)})`, "any");
-      case "put": return to(`added(${expr(n.args[0], "any", held)}, ${expr(n.args[1], "any", held)}, ${put(n.args[2], held)})`, "any");
+      case "count": return to(mode === "numbers" ? `count(${bare(n.args[0], held)})` : `BigInt(count(${bare(n.args[0], held)}))`, "int");
+      case "kind": return to(`kind(${bare(n.args[0], held)})`, "any");
+      case "spelling": return to(`spelled(${bare(n.args[0], held)})`, "text");
+      case "key": return to(`keyAt(${bare(n.args[0], held)}, ${expr(n.args[1], "int", held)})`, "any");
+      case "put": return to(`added(${bare(n.args[0], held)}, ${bare(n.args[1], held)}, ${put(n.args[2], held)})`, "any");
+      case "write": {
+        const [x, e] = n.args;
+        const plain = x.op === "structure" || x.op === "function" || /^(int|float|bool|text)$/.test(giving(x) ?? "");
+        const [code, field] = [expr(x, "any", held), `k${shared.symbol(n.field)}`];
+        return to(plain ? `new Carrying(${code}, ${field}, ${put(e, held)}, undefined)` : `carry(${code}, ${field}, ${put(e, held)})`, "any");
+      }
+      case "carried": return to(`((q = heldIn(${expr(n.args[0], "any", held)}, ${expr(n.args[1], "any", held)})) !== undefined ? q : ${expr(n.args[2], "any", held)})`, "any");
       case "if": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : ${expr(n.args[2], want, held)})`;
       case "claim": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : R())`;
       case "after": return `(${expr(n.args[0], "any", held)}, ${expr(n.args[1], want, held)})`;
       case "call": return to(`f${n.callee.id}(${n.args.map((a, i) => handed(n.callee, i, a, held)).join(", ")})`, n.callee.result);
-      case "apply": return to(`code(${expr(n.args[0], "any", held)}, ${n.args.length - 1})(${n.args.slice(1).map((a) => put(a, held)).join(", ")})`, "any");
+      case "apply": return to(`code(${bare(n.args[0], held)}, ${n.args.length - 1})(${n.args.slice(1).map((a) => put(a, held)).join(", ")})`, "any");
       case "let": return expr(n.body, want, held);
       case "refuse": return "R()";
     }
@@ -197,8 +208,12 @@ function func(f: Func, mode: Mode, shared: Shared): string {
   /** Code that gives a value of kind "any" where it is at hand, and undefined where it is not. It evaluates nothing that may run long or refuse. */
   const ready = (n: Node, held: Held, room: { left: number }): string | undefined => {
     if (--room.left < 0) return undefined;
+    /** The values of these, without the fields they carry. */
     const parts = (of: readonly Node[]): string[] | undefined => {
-      const all = of.map((x) => ready(x, held, room));
+      const all = of.map((x) => {
+        const code = ready(x, held, room);
+        return code && content(x, code);
+      });
       return all.every((x) => x !== undefined) ? (all as string[]) : undefined;
     };
     switch (n.op) {
@@ -213,11 +228,20 @@ function func(f: Func, mode: Mode, shared: Shared): string {
         const o = ready(n.args[0], held, room);
         const i = shared.symbol(n.args[1].symbol);
         shared.read.add(i);
-        return o === undefined ? undefined : `seen${i}(${o})`;
+        return o === undefined ? undefined : `seen${i}(${content(n.args[0], o)})`;
       }
       case "if": {
-        const all = parts(n.args);
-        return all && `ifSeen(${all.join(", ")})`;
+        const [c, a, b] = [parts([n.args[0]]), ready(n.args[1], held, room), ready(n.args[2], held, room)];
+        return c === undefined || a === undefined || b === undefined ? undefined : `ifSeen(${c[0]}, ${a}, ${b})`;
+      }
+      case "write": {
+        const x = ready(n.args[0], held, room);
+        return x === undefined ? undefined : `carrySeen(${x}, k${shared.symbol(n.field)}, ${put(n.args[1], held)})`;
+      }
+      case "carried": {
+        if (n.args[1].op !== "symbol") return undefined;
+        const [x, e] = [ready(n.args[0], held, room), ready(n.args[2], held, room)];
+        return x === undefined || e === undefined ? undefined : `heldSeen(${x}, ${expr(n.args[1], "any", held)}, ${e})`;
       }
       case "same": {
         const all = parts(n.args);
@@ -311,7 +335,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
     ...(variables.size > 0 ? [`    let ${[...variables].map((b) => `v${b.id}`).join(", ")};`] : []),
     [...later.values()].join("") + body.replaceAll("\0", own ? "a" : "p") + "  }",
     "}",
-    ...(f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = f${f.id}()); }`] : []),
+    ...(f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = ${f.fields && f.source !== undefined ? `from(f${f.id}(), sources[${f.id}])` : `f${f.id}()`}); }`] : []),
     ...(f.asValue && f.captures.length === 0 ? [`const m${f.id} = ${codeOf(f, [])};`] : []),
   ].join("\n");
 }
@@ -321,9 +345,12 @@ export interface Emitted {
   readonly text: string;
   /** HOST.constants: the symbols the text names. Symbol i is the property "$i" of a structure. */
   readonly symbols: readonly object[];
+  /** HOST.sources: for each function that is a constant, what the kernel evaluates to the same value. */
+  readonly sources: readonly (object | undefined)[];
 }
 export function emitJs(funcs: readonly Func[], mode: Mode): Emitted {
   const shared = new Shared();
   const text = funcs.map((f) => func(f, mode, shared)).join("\n");
-  return { symbols: shared.symbols, text: `"use strict";\n${runtime(mode)}\n${shared.text()}\n${text}\nreturn { run: f0, Thunk, Float, Structure, List, F };\n` };
+  const { fields } = funcs[0];
+  return { symbols: shared.symbols, sources: funcs.map((f) => f.source), text: `"use strict";\n${runtime(mode, fields)}\n${shared.text()}\n${text}\nreturn { run: f0, Thunk, Float, Structure, List, F${fields ? ", Carrying, carry" : ""} };\n` };
 }
