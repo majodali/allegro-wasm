@@ -31,6 +31,11 @@ else c.reason;                       // why it stays on the machine
   Where its parts are already at hand it is worked out at once, so that what is put off does not pile up.
 - What follows a claim is not started before the claim holds.
 - A call of itself as a function's value is a loop.
+- What a function reads of the functions around it, their parameters and names, is handed to it as more
+  parameters. So an inner function that is called by name is called as any other, and an inner loop is a
+  loop. One used as a value reads them when it is called.
+- A function made by a call before holds what that call was given. What of that is still put off is read
+  in the scope it was written in, and worked out at most once.
 
 ## Left to the machine
 
@@ -40,9 +45,11 @@ else c.reason;                       // why it stays on the machine
 
 ## Not compiled
 
-Effects, `then` and the other primitives that order them, cells, modules and keys, fields, the outcome of a claim used as a value, a function
-inside another that reads its parameters or names, and primitives on texts other than
-`int.text` and the kernel's own.
+Effects, `then` and the other primitives that order them, cells, modules and keys, fields, the outcome
+of a claim used as a value, `apply`, `symbol`, `carried`, a binding that reads itself other than through a
+function, and primitives on texts other than `int.text` and the kernel's own.
+
+A function handed in from outside, or in the answer, is not taken yet: such a call goes to the machine.
 
 ## Not yet
 
@@ -70,13 +77,16 @@ The three programs of `m4` are in the standard language, whose engine is not cop
 once in a copy of Allegro, against both kernels: every answer agreed. Most calls there go to the
 machine, because typed values carry fields and many functions are handed or give back functions.
 
-Twenty faults were put into the compiler on purpose. Four got past the tests at first; tests were
-added, and each is now caught.
+Thirty-one faults were put into the compiler on purpose. Nine got past the tests at first. Tests were
+added for seven, and each is now caught. The other two change which scope is looked in first for what
+was put off in a call before: in the tests and the corpus the two scopes never hold the same thing.
 
 ## Measured
 
 `npm run bench`, 2026-12-20, Node 22, with nothing beside it: the second of two runs, which agree
-within about 20%. Measured before `key`, `put` and `spelling` were compiled.
+within about 20%. Measured before `key`, `put`, `spelling` and
+functions that read those around them were compiled. Of the code for these programs, only the parser's
+has changed since: 16 values are now kept as constants.
 
 | Program | Machine | Compiled as written | Compiled specialized |
 |---|---|---|---|

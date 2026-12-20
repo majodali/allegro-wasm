@@ -2,7 +2,7 @@
 // scope is refused with the reason, and the function stays on the machine.
 //
 // The scope now: pure functions over integers, floats, truths, texts, symbols, structures and
-// functions that read nothing of the function around them. It reads the kernel's own classes, as the survey does.
+// functions. What a function reads of those around it is handed to it as more parameters. It reads the kernel's own classes, as the survey does.
 
 import type { Kernel, Value } from "../next/kernel/interface.js";
 import { Bits, CellV, Decided, Expr, Fn, KernelPrim, Lazy, NameRef, Param, Prim, Quoted, Refuted, Struct, Sym, type V } from "../next/kernel/values.js";
@@ -22,14 +22,28 @@ export const bytesText = (bytes: Uint8Array): string => {
   return t;
 };
 
+/** The place of a function that is the same wherever it stands. */
+const ANYWHERE = {};
+
 type Scope = NameRef["scope"];
 type Named = Binding | { readonly fn: Fn; readonly env: Env | undefined } | { readonly tied: V; readonly env: Env };
-/** The names in scope: those of a block written in the function, or those of a scope of the program around it. */
-type Env = { readonly names: Map<Sym, Named>; readonly outer: Env | undefined } | { readonly scope: Scope };
+/** What is in scope: the names of a block written in a function, a function's parameters, or a scope of the program around them. */
+type Env =
+  | { readonly names: Map<Sym, Named>; readonly outer: Env | undefined }
+  | { readonly params: readonly Param[]; readonly func: Func; readonly outer: Env | undefined }
+  /** `outer` is where a value put off stands: what its own scope does not hold is read there. */
+  | { readonly scope: Scope; readonly outer?: Env };
+/** What tells one place to look names up from another. */
+const placeOf = (env: Env | undefined): object | undefined => (env !== undefined && "scope" in env && env.outer === undefined ? env.scope : env);
 
+/** What stands for a value, seen through. A value put off is left as it is where it must be read in its own scope. */
 const value = (v: V): V => {
   for (;;) {
-    if (v instanceof Lazy) v = v.value;
+    if (v instanceof Lazy) {
+      const x = v.value;
+      if (!v.done && (x instanceof Expr || x instanceof Struct || x instanceof Fn || x instanceof Param || x instanceof Sym)) return v;
+      v = x;
+    }
     else if (v instanceof CellV && v.filled) v = v.value as V;
     else if (v instanceof Decided) throw new Unsupported("a value carries the outcome of a claim");
     else return v;
@@ -39,25 +53,50 @@ const value = (v: V): V => {
 /** The functions compiled together: the first is the one asked for. */
 export function lower(k: Kernel, root: Fn): readonly Func[] {
   const funcs: Func[] = [];
-  const made = new Map<Fn, Func>();
+  /** One function of the kernel may stand in two places, and read other things in each. */
+  const made = new Map<Fn, Map<object | undefined, Func>>();
+  /** Where a function is called or made a value: what it reads of those around it is handed over there. */
+  const sites: { readonly args: Node[]; /** How many were written. */ readonly written: number; readonly callee: Func; readonly from: Func }[] = [];
+  const written = new Map<Node, { readonly fn: Fn; readonly env: Env | undefined }>();
   const pending: (() => void)[] = [];
   let [bindings, nodes, depth] = [0, 0, 0];
 
   const funcOf = (fn: Fn, env: Env | undefined, name: string): Func => {
-    let f = made.get(fn);
+    let at = made.get(fn);
+    if (at === undefined) made.set(fn, (at = new Map()));
+    let f = at.get(ANYWHERE) ?? at.get(placeOf(env));
     if (f !== undefined) return f;
     if (k.moduleOf(fn as unknown as Value) !== undefined) throw new Unsupported("it calls a module");
     f = new Func(funcs.length, name, fn.params.length, false);
-    made.set(fn, f);
+    at.set(alone(fn, env, false) ? ANYWHERE : placeOf(env), f);
     funcs.push(f);
     const it = f;
     pending.push(() => {
-      it.body = node(fn.body, env, it, fn);
+      it.body = node(fn.body, { params: fn.params, func: it, outer: env }, it);
     });
     return f;
   };
   /** A value of the program around the function, or a structure that reads nothing: one for all that use it. */
-  const [names, structures] = [new Map<V, Node>(), new Map<V, Node>()];
+  const [names, structures, putOff] = [new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>()];
+  /** Where a value put off is read: in its own scope, and then where it stands. One place for each, so that it is compiled once. */
+  const scopes = new Map<Lazy, Map<object | undefined, Env>>();
+  const scopeOf = (v: Lazy, env: Env | undefined): Env => {
+    let at = scopes.get(v);
+    if (at === undefined) scopes.set(v, (at = new Map()));
+    let own = at.get(placeOf(env));
+    if (own === undefined) at.set(placeOf(env), (own = { scope: v.scope, outer: env }));
+    return own;
+  };
+  /** What a parameter stands for: one of a function being compiled, or what a call made before was given. */
+  const paramOf = (p: Param, env: Env | undefined): { readonly func: Func; readonly index: number } | { readonly given: V } | undefined => {
+    for (let e = env; e !== undefined; e = e.outer) {
+      const given = "scope" in e ? e.scope.params?.get(p) : undefined;
+      if (given !== undefined && given !== p) return { given };
+      const index = "params" in e ? e.params.indexOf(p) : -1;
+      if (index >= 0 && "func" in e) return { func: e.func, index };
+    }
+    return undefined;
+  };
   const constantOf = (constants: Map<V, Node>, v: V, name: string, body: (f: Func) => Node): Node => {
     let n = constants.get(v);
     if (n === undefined) {
@@ -68,53 +107,105 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
     }
     return n;
   };
-  const closed = (n: Node): boolean => n.op !== "param" && n.op !== "bound" && n.op !== "let" && partsOf(n).every(closed);
-  const asValue = (func: Func): Node => {
+  const closed = (n: Node): boolean => {
+    const w = written.get(n);
+    return n.op !== "param" && n.op !== "bound" && n.op !== "let" && (w === undefined || alone(w.fn, w.env)) && partsOf(n).every(closed);
+  };
+  /** True where a function surely reads nothing of the functions around it, nor, without `names`, any name of the program. */
+  const alone = (it: Fn | Lazy, env: Env | undefined, names = true): boolean => {
+    const [own, met] = [new Set<Param>(), new Map<Fn, Set<object | undefined>>()];
+    let room = it instanceof Fn ? 2_000 : 20_000;
+    const free = (v0: V, at: Env | undefined): boolean => {
+      if (--room < 0) return false;
+      const v = value(v0);
+      if (v instanceof Lazy) return free(v.value, scopeOf(v, at));
+      if (v instanceof Param) {
+        if (own.has(v)) return true;
+        const p = paramOf(v, at);
+        return names && p !== undefined && "given" in p && free(p.given, undefined);
+      }
+      if (v instanceof Expr) return free(v.fn, at) && v.args.every((a) => free(a, at));
+      if (v instanceof Struct) return v.entries.every(([key, e]) => (key === null || value(key) instanceof Sym || free(key, at)) && free(e, at));
+      if (v instanceof Fn) return within(v, at);
+      if (!(v instanceof Sym)) return true;
+      // A name a block inside it binds is not found here, or stands for one around it: that errs on the safe side.
+      const n = look(v, at);
+      return n === undefined || (names && ("tied" in n || ("fn" in n && within(n.fn, n.env))));
+    };
+    const within = (f: Fn, at: Env | undefined): boolean => {
+      let places = met.get(f);
+      if (places === undefined) met.set(f, (places = new Set()));
+      if (places.has(placeOf(at))) return true;
+      places.add(placeOf(at));
+      f.params.forEach((p) => own.add(p));
+      return free(f.body, at);
+    };
+    return it instanceof Fn ? within(it, env) : free(it, env);
+  };
+  const use = (n: Node & { readonly args: readonly Node[] }, callee: Func, from: Func, fn: Fn, env: Env | undefined): Node => {
+    sites.push({ args: n.args as Node[], written: n.args.length, callee, from });
+    written.set(n, { fn, env });
+    return n;
+  };
+  const asValue = (fn: Fn, env: Env | undefined, name: string, from: Func): Node => {
+    const func = funcOf(fn, env, name);
     func.asValue = true;
-    return { op: "function", func };
+    return use({ op: "function", func, args: [] }, func, from, fn, env);
   };
 
-  const named = (s: Sym, env: Env | undefined): Named => {
-    for (let e = env; e !== undefined; ) {
-      if ("scope" in e) return tied(e.scope, s);
-      const n = e.names.get(s);
+  const look = (s: Sym, env: Env | undefined): Named | undefined => {
+    for (let e = env; e !== undefined; e = e.outer) {
+      const n = "scope" in e ? tiedTo(e.scope, s) : "names" in e ? e.names.get(s) : undefined;
       if (n !== undefined) return n;
-      e = e.outer;
     }
-    throw new Unsupported(`the name ${s.fqn} is bound nowhere in it`);
+    return undefined;
+  };
+  const named = (s: Sym, env: Env | undefined): Named => {
+    const n = look(s, env);
+    if (n === undefined) throw new Unsupported(`the name ${s.fqn} is bound nowhere in it`);
+    return n;
   };
   /** What a name of the program is bound to. The names in that are looked up from where it is bound. */
-  const tied = (from: Scope, name: Sym): Named => {
+  const tiedTo = (from: Scope, name: Sym): Named | undefined => {
     for (let s: Scope | undefined = from; s !== undefined; s = s.parent) {
       const b = s.bindings.get(name);
       if (b === undefined) continue;
       const [to, env] = [value(b.value), { scope: s }];
       return to instanceof Fn ? { fn: to, env } : { tied: to, env };
     }
-    throw new Unsupported(`the name ${name.fqn} is bound nowhere`);
+    return undefined;
   };
-  /** The function a callee surely is; undefined where that is worked out at a run. */
-  const calleeOf = (v: V, env: Env | undefined): Func | undefined => {
+  const tied = (from: Scope, name: Sym): Named => {
+    const n = tiedTo(from, name);
+    if (n === undefined) throw new Unsupported(`the name ${name.fqn} is bound nowhere`);
+    return n;
+  };
+  /** The function a callee surely is, and where it is written; undefined where that is worked out at a run. */
+  const calleeOf = (v: V, env: Env | undefined): { readonly fn: Fn; readonly env: Env | undefined; readonly name: string } | undefined => {
     const f = value(v);
-    if (f instanceof Fn) return funcOf(f, env, "unnamed");
+    if (f instanceof Fn) return { fn: f, env, name: "unnamed" };
+    if (f instanceof Lazy) return f.value instanceof Fn ? { fn: f.value, env: scopeOf(f, env), name: "unnamed" } : undefined;
+    if (f instanceof Param) {
+      const p = paramOf(f, env);
+      return p !== undefined && "given" in p ? calleeOf(p.given, undefined) : undefined;
+    }
     if (f instanceof NameRef || f instanceof Sym) {
       const n = f instanceof Sym ? named(f, env) : tied(f.scope, f.sym);
-      if ("fn" in n) return funcOf(n.fn, n.env, f instanceof Sym ? f.fqn : f.sym.fqn);
+      if ("fn" in n) return { ...n, name: f instanceof Sym ? f.fqn : f.sym.fqn };
     }
     return undefined;
   };
 
-  /** `fn` is the function the text is in, undefined in a constant. */
-  const node = (v0: V, env: Env | undefined, f: Func, fn: Fn | undefined): Node => {
+  const node = (v0: V, env: Env | undefined, f: Func): Node => {
     if (++nodes > LARGEST) throw new Unsupported("it is too large");
     if (++depth > 1_000) throw new Unsupported("it is nested too deep");
     try {
-      return nodeOf(value(v0), env, f, fn);
+      return nodeOf(value(v0), env, f);
     } finally {
       depth--;
     }
   };
-  const nodeOf = (v: V, env: Env | undefined, f: Func, fn: Fn | undefined): Node => {
+  const nodeOf = (v: V, env: Env | undefined, f: Func): Node => {
     if (v instanceof Bits) {
       if (v.fields !== undefined) throw new Unsupported("a value carries fields");
       if (v.bitLength === 1) return { op: "truth", value: (v.bytes[0] & 1) === 1 };
@@ -123,33 +214,38 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
       return { op: "text", bytes: bytesText(v.bytes) };
     }
     if (v instanceof Param) {
-      const index = fn === undefined ? -1 : fn.params.indexOf(v);
-      if (index < 0) throw new Unsupported("a function in it reads a parameter of the function around it");
-      return { op: "param", index };
+      const p = paramOf(v, env);
+      if (p === undefined) throw new Unsupported("it reads a parameter of a function that is not in it");
+      return "given" in p ? node(p.given, undefined, f) : f.reads({ owner: p.func, from: p.index });
+    }
+    if (v instanceof Lazy) {
+      // What no run changes is evaluated once for all that read it.
+      const own = scopeOf(v, env);
+      const read = (f: Func): Node => node(v.value, own, f);
+      return !(v.value instanceof Fn) && alone(v, env) ? constantOf(putOff, v, "a value put off", read) : read(f);
     }
     if (v instanceof Refuted) return { op: "refuse" };
     if (v instanceof NameRef || v instanceof Sym) {
       const [n, name] = v instanceof Sym ? [named(v, env), v.fqn] : [tied(v.scope, v.sym), v.sym.fqn];
-      if ("fn" in n) return asValue(funcOf(n.fn, n.env, name));
-      if ("tied" in n) return constantOf(names, n.tied, name, (f) => node(n.tied, n.env, f, undefined));
-      if (n.owner !== f) throw new Unsupported("a function in it reads a name of the function around it");
-      return { op: "bound", binding: worked(n) };
+      if ("fn" in n) return asValue(n.fn, n.env, name, f);
+      if ("tied" in n) return constantOf(names, n.tied, name, (f) => node(n.tied, n.env, f));
+      return f.reads({ owner: n.owner, from: worked(n) });
     }
     if (v instanceof Quoted) return { op: "symbol", symbol: v.inner };
-    if (v instanceof Fn) return asValue(funcOf(v, env, "unnamed"));
+    if (v instanceof Fn) return asValue(v, env, "unnamed", f);
     if (v instanceof Struct) {
       if (v.fields !== undefined) throw new Unsupported("a value carries fields");
       const keys = v.entries.map(([key]) => (key === null ? null : value(key)));
       const keyed = keys.length > 0 && keys[0] !== null;
       if (keys.some((key) => (key === null) === keyed)) throw new Unsupported("a structure has entries with a key and without");
       if (keyed && (new Set(keys).size !== keys.length || !keys.every((key) => key instanceof Sym))) throw new Unsupported("a structure's keys are not symbols, each once");
-      const s: Node = { op: "structure", keys: keyed ? (keys as Sym[]) : undefined, args: v.entries.map(([, e]) => node(e, env, f, fn)) };
+      const s: Node = { op: "structure", keys: keyed ? (keys as Sym[]) : undefined, args: v.entries.map(([, e]) => node(e, env, f)) };
       return closed(s) ? constantOf(structures, v, "a structure", () => s) : s;
     }
     if (!(v instanceof Expr)) throw new Unsupported("it handles a primitive, a key or a cell as a value");
 
     const head = value(v.fn);
-    const part = (x: V): Node => node(x, env, f, fn);
+    const part = (x: V): Node => node(x, env, f);
     if (head instanceof Prim) {
       const d = head.declaration;
       const name = d.purity === "pure" ? NAMES.get(d.hash) : undefined;
@@ -184,16 +280,18 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
           else {
             const b = new Binding(bindings++, name.fqn, f);
             names.set(name, b);
-            unworked.set(b, () => node(e, inner, f, fn));
+            unworked.set(b, () => node(e, inner, f));
           }
         }
-        return { op: "let", body: node(v.args[1], inner, f, fn) };
+        return { op: "let", body: node(v.args[1], inner, f) };
       }
       throw new Unsupported(`the kernel's ${op} is not compiled`);
     }
     const callee = calleeOf(head, env);
     if (callee === undefined) return { op: "apply", args: [part(head), ...v.args.map(part)] };
-    return callee.arity === v.args.length ? { op: "call", callee, args: v.args.map(part) } : { op: "refuse" };
+    if (callee.fn.params.length !== v.args.length) return { op: "refuse" };
+    const to = funcOf(callee.fn, callee.env, callee.name);
+    return use({ op: "call", callee: to, args: v.args.map(part) }, to, f, callee.fn, callee.env);
   };
   /** A binding is lowered when something reads it: one nothing reads stands in no function's way. */
   const unworked = new Map<Binding, () => Node>();
@@ -208,6 +306,16 @@ export function lower(k: Kernel, root: Fn): readonly Func[] {
 
   funcOf(root, undefined, "root");
   for (let next = pending.shift(); next !== undefined; next = pending.shift()) next();
+  // What a function reads of those around it is handed over wherever it is used, and so read there too.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const { args, written, callee, from } of sites) {
+      for (let i = args.length - written; i < callee.captures.length; i++) {
+        args.push(from.reads(callee.captures[i]));
+        changed = true;
+      }
+    }
+  }
   infer(funcs);
   return funcs;
 }

@@ -4,9 +4,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { flatInput, nestedInput } from "../next/corpus/speed/programs.js";
+import { createKernelOf } from "../next/kernel/create.js";
+import type { Value } from "../next/kernel/interface.js";
 import { subjects } from "../survey/programs.js";
 import { compile } from "./index.js";
-import { chance, evaluated, reason, shown, specialize, STEPS, subject, value, type Host } from "./support.js";
+import { chance, evaluated, exported, reason, shown, specialize, STEPS, subject, value, type Host } from "./support.js";
 
 /** Runs a function both as written and specialized, on each of these. Gives how each was answered, the written one first. */
 function both(text: string, name: string, tries: readonly (readonly Host[])[], steps = 20_000n, slow: (args: readonly Host[]) => boolean = () => true): string[][] {
@@ -157,9 +159,101 @@ test("what is put off does not pile up where its parts are at hand", () => {
   assert.equal(a.by, "numbers", a.why);
 });
 
-test("a function that reads the one around it is refused with the reason", () => {
-  assert.equal(reason("export f(x) => [(y) => y + x]\n"), "a function in it reads a parameter of the function around it");
-  assert.equal(reason("export f(x) =>\n  n = x + 1\n  [(y) => y + n]\n"), "a function in it reads a name of the function around it");
+test("a function reads the ones around it, as the kernel does", () => {
+  const text = [
+    "forever(n) => forever(n + 1)",
+    "map(l, f, i, out) => if i == count(l) then out else map(l, f, i + 1, put(out, [], f(get(l, i))))",
+    "call(f, x) => f(x)",
+    "export param(x) => map([1, 2, 3], y => y * x, 0, [])",
+    "export bound(x) =>\n  n = x * x\n  t = \"t\" ++ int.text(x)\n  [call(y => y + n, 1), call(y => t ++ y, \"!\")]",
+    "export inner(n) =>\n  go(i, acc) => if i == 0 then acc else go(i - 1, acc + n)\n  go(n, 0)",
+    "export ring(n) =>\n  even(i) => if i == 0 then \"even\" ++ int.text(n) else odd(i - 1)\n  odd(i) => if i == 0 then \"odd\" else even(i - 1)\n  even(n)",
+    "export deep(a, b) => call(x => call(y => call(z => [a, b, x, y, z], 3), 2), 1)",
+    "export hides(x) => call(x => x + 1, 10) + call(y => call(x => x * y, 3), x)",
+    // What a function reads of those around it is not evaluated before it is called, nor where it does not read it.
+    "export unread(x) =>\n  v = forever(x)\n  w = 1 / x\n  f(y) => if y == 0 then w else if y == 1 then v else y\n  {f5: f(5), g: count([y => v]), h: call(y => if y then w else 0, x != 0)}",
+    "adders(n, out) => if n == 0 then out else adders(n - 1, put(out, [], y => y + n))",
+    "export turns(n) => map(adders(n, []), f => f(100), 0, [])",
+    "export itself(n) =>\n  v = {n: n, next: (k) => if k == 0 then v.n else v.next(k - 1)}\n  v.next(3)",
+    "export never(x) =>\n  v = forever(x)\n  call(y => if y == 0 then x else v, 0)",
+    "export back(n) =>\n  f(y) => if y == 0 then n else v\n  v = f(0)\n  f(1)",
+    "export each_other(n) =>\n  a = {n: n, f: () => b.n}\n  b = {n: a.n + 1, g: () => a.n}\n  [a.f(), b.g()]",
+    "export two(a) =>\n  one = { f: y => y + a }\n  other = { f: y => y * a }\n  one.f(5) - other.f(5)",
+    "choose(b, n) => if b then y => y + n else y => y - n",
+    "export chosen(b, n) => choose(b, n)(10)",
+    "export made(x) => [y => y + x]",
+    "export kinds(x) =>\n  f(y) => if y then x else 0\n  g() => if kind(x) == `bits then x + 1 else 7\n  [f(false), g()]",
+    "",
+  ].join("\n");
+  const few = [[0n], [1n], [3n], [2n ** 40n]];
+  for (const name of ["param", "bound", "hides", "two"]) both(text, name, few);
+  for (const name of ["inner", "ring", "turns", "itself", "each_other", "back"]) both(text, name, [[0n], [1n], [7n]]);
+  both(text, "deep", [[1n, "b"], [[], { symbol: "s" }]]);
+  both(text, "chosen", [[true, 1n], [false, 1n], [1n, 1n]]);
+  both(text, "kinds", [[1n], ["abc"], [{ symbol: "s" }], [[1n]]]);
+  const s = subject(text);
+  for (const x of [0n, 2n]) for (const name of ["unread", "never"]) s.same(name, s.compiled(name), [x]);
+  // An answer that holds a function is the machine's.
+  assert.equal(s.same("made", s.compiled("made"), [1n]), "machine");
+  // Each is answered by compiled code, and a loop inside takes no room for a turn.
+  for (const [name, args] of [["param", [3n]], ["bound", [3n]], ["ring", [7n]], ["turns", [7n]], ["itself", [1n]], ["each_other", [1n]], ["hides", [2n]], ["chosen", [true, 1n]], ["kinds", [[1n]]], ["inner", [200_000n]]] as const)
+    assert.equal(s.same(name, s.compiled(name), args as readonly Host[], name !== "inner"), "numbers", name);
+});
+
+test("a function made by a call before holds what that call was given", () => {
+  const text = [
+    "slow(n) => if n == 0 then 0 else 1 + slow(n - 1)",
+    "adder(n) => y => y + n",
+    "other(e) =>\n  g(y) =>\n    n = 100\n    e + n + y\n  g",
+    "made(n) => other(n * 2)",
+    "nest(p, f) => if p == 0 then f else nest(p - 1, y => f(y) * 2 + p)",
+    "keeps(n) =>\n  m = n * n\n  go(i, acc) => if i == 0 then acc else go(i - 1, acc + m)\n  y => go(y, n)",
+    "whole(r) => k => get(r, k)",
+    "apart(f, g) => y => f(y) - g(y)",
+    "export plain = adder(3)",
+    "export late = adder(slow(20))",
+    "export hidden = made(5)",
+    "export nested = nest(3, y => y)",
+    "export kept = keeps(4)",
+    "export entries = whole({a: slow(3), b: [1, slow(2)], c: adder(1)(2)})",
+    "export differ = apart(adder(10), adder(slow(4)))",
+    // The second reads a value put off in an earlier call of the same function: y was 5 there.
+    "w(k) => y => if kind(k) == `function then taking(k, y * 2) else later(y * 2)",
+    "later(v) =>\n  n = v + 1\n  z => n + v + z",
+    "taking(k, v) => if v == 0 then 0 else k(1) + v",
+    "export again = w(w(0)(5))",
+    "export never = (w => y => if y == 0 then w else y)(1 / 0)",
+    "",
+  ].join("\n");
+  const s = subject(text);
+  // Called once, it holds the other function worked out, and what that one was given still put off.
+  evaluated(s.k, s.here.get("again")!, [0n]);
+  for (const name of ["plain", "late", "hidden", "nested", "kept", "differ", "again"]) for (const x of [0n, 1n, 7n])
+    assert.equal(s.same(name, s.compiled(name), [x]), "numbers", name);
+  // The reference kernel holds what is put off in another way.
+  const ref = createKernelOf("reference");
+  for (const [name, f] of exported(ref, text)) if (ref.kind(f) === "composed-function" && name !== "never" && name !== "entries") {
+    const c = compile(ref, f);
+    assert.ok(c.ok, c.ok ? "" : `${name}: ${c.reason}`);
+    const a = c.call([value(ref, 7n)], STEPS);
+    assert.equal(shown(ref, a.value, a.refuted), evaluated(ref, f, [7n]), name);
+  }
+  for (const symbol of ["a", "b", "c", "d"]) s.same("entries", s.compiled("entries"), [{ symbol }]);
+  for (const x of [0n, 1n]) s.same("never", s.compiled("never"), [x]);
+});
+
+test("one function that stands in two places reads what is around each", () => {
+  const k = createKernelOf("machine");
+  const [x, y, n] = [k.param("x"), k.param("y"), k.symbol("n")];
+  const inner = k.composedFunction([y], k.expression(k.kernelPrimitive("join"), [y, n]));
+  const block = (v: Value): Value => k.expression(k.kernelPrimitive("block"), [k.structure([[n, v]]), k.expression(inner, [value(k, "a")])]);
+  const f = k.composedFunction([x], k.structure([[null, block(x)], [null, block(value(k, "two"))]]));
+  const c = compile(k, f);
+  assert.ok(c.ok, c.ok ? "" : c.reason);
+  const a = c.call([value(k, "one")], STEPS);
+  assert.equal(a.by, "numbers");
+  assert.equal(shown(k, a.value, a.refuted), shown(k, value(k, ["aone", "atwo"]), false));
+  assert.equal(evaluated(k, f, ["one"]), shown(k, a.value, a.refuted));
 });
 
 // ---- Programs made at random --------------------------------------------------
@@ -177,20 +271,22 @@ function program(below: (n: number) => number): string {
     if (depth <= 0 || below(7) === 0) return mine.length > 0 && below(5) > 0 ? pick(mine)[0] : pick(ATOMS[t]);
     const e = (u: T): string => expr(u, depth - 1, vars);
     if (below(5) === 0) return `(if ${e("bool")} then ${e(t)} else ${e(t)})`;
+    // A function's body, that may read what is around it.
+    const inside = (): string => expr("int", depth - 1, [...vars, ["y", "int"]]);
     const any = (): string => e(pick(["int", "text", "bool", "sym", "list", "rec"] as const));
     switch (t) {
       case "int": return pick([
         () => `(${e("int")} ${pick(["+", "-", "*", "/", "%"])} ${e("int")})`, () => `(${e("int")} ${pick(["+", "-"])} ${e("int")})`, () => `count([${any()}, ${any()}])`, () => `bits.length(${e("text")})`,
         () => `get(${e("rec")}, \`n)`, () => `sum(${e("list")}, ${e("int")})`, () => `get([${e("int")}, ${e("int")}], ${pick(["0", "1", "1", e("int")])})`,
-        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`, () => `count(put([${any()}], [], ${any()}))`, () => `get(put([${e("int")}], [], ${e("int")}), 1)`,
+        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`, () => `((y) => ${inside()})(${e("int")})`, () => `count(put([${any()}], [], ${any()}))`, () => `get(put([${e("int")}], [], ${e("int")}), 1)`,
       ])();
       case "text": return pick([() => `(${e("text")} ++ ${e("text")})`, () => `int.text(${e("int")})`, () => `get(${e("rec")}, \`t)`, () => `bits.slice(${e("text")}, 0, ${pick(["0", "8", "8", "16"])})`, () => `spell(${e("list")})`, () => `spelling(${e("sym")})`])();
       case "bool": return pick([
         () => `(${e("int")} ${pick(["==", "<", ">", "!="])} ${e("int")})`, () => `(${e("text")} == ${e("text")})`, () => `(${e("sym")} == ${e("sym")})`, () => `(get(${e("list")}, \`kind) == \`nil)`, () => `(${e("bool")} && ${e("bool")})`, () => `(${e("text")} == ${e("int")})`, () => `is_failure(${any()})`,
       ])();
       case "sym": return pick([() => `get(${e("rec")}, \`s)`, () => `kind(${any()})`, () => `key(${e("rec")}, ${pick(["0", "1", "2", e("int")])})`, () => pick(ATOMS.sym)])();
-      case "list": return pick([() => `cons(${e("int")}, ${e("list")})`, () => `map(${e("list")}, ${pick(["inc", "(y) => y * 2", "(y) => 7"])})`, () => `get(${e("list")}, \`tail)`, () => `build(${below(6)})`])();
-      case "rec": return below(3) === 0 ? `put(${e("rec")}, ${pick(["`n", "`more"])}, ${e("int")})` : `{n: ${e("int")}, t: ${e("text")}, s: ${e("sym")}, op: ${pick(["inc", "(y) => y - 3", "(y) => size({n: y, t: \"q\"}, y)"])}}`;
+      case "list": return pick([() => `cons(${e("int")}, ${e("list")})`, () => `map(${e("list")}, ${pick(["inc", "(y) => y * 2", `(y) => ${inside()}`, `(y) => ${inside()}`])})`, () => `get(${e("list")}, \`tail)`, () => `build(${below(6)})`])();
+      case "rec": return below(3) === 0 ? `put(${e("rec")}, ${pick(["`n", "`more"])}, ${e("int")})` : `{n: ${e("int")}, t: ${e("text")}, s: ${e("sym")}, op: ${pick(["inc", "(y) => y - 3", "(y) => size({n: y, t: \"q\"}, y)", `(y) => ${inside()}`])}}`;
     }
   };
   const body = (t: T, depth: number, given: Vars): string => {
@@ -201,8 +297,11 @@ function program(below: (n: number) => number): string {
       lines.push(`  ${name} = ${expr(u, 2, vars)}`);
       vars.push([name, u]);
     }
+    // A function of the block, which calls itself and may read the block's names.
+    const local = below(3) === 0 ? `fn${given.length}` : undefined;
+    if (local !== undefined) lines.push(`  ${local}(i, y) => if i <= 0 then y else ${local}(i - 1, ${expr("int", 1, [...vars, ["y", "int"]])})`);
     if (below(4) === 0) lines.push(`  claim(${pick(["true", "1 < 2", expr("bool", 1, vars)])})`);
-    const end = expr(t, depth, vars);
+    const end = local !== undefined && t === "int" ? `(${expr(t, depth, vars)} + ${local}(3, 1))` : local !== undefined ? `(if ${local}(2, 0) > 5 then ${expr(t, depth, vars)} else ${expr(t, depth, vars)})` : expr(t, depth, vars);
     return lines.length === 0 ? ` ${end}` : `\n${lines.join("\n")}\n  ${end}`;
   };
   return [

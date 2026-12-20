@@ -17,8 +17,8 @@ export type Node =
   | { readonly op: "text"; readonly bytes: string }
   | { readonly op: "truth"; readonly value: boolean }
   | { readonly op: "symbol"; readonly symbol: object }
-  /** A function as a value. */
-  | { readonly op: "function"; readonly func: Func }
+  /** A function as a value, with what it reads of the functions around it: a value for each of `func.captures`. */
+  | { readonly op: "function"; readonly func: Func; readonly args: readonly Node[] }
   /** A value no run changes: evaluated at most once for all calls. */
   | { readonly op: "constant"; readonly func: Func }
   /** A structure: every entry has a symbol as its key, or none has a key. An entry is evaluated when first read. */
@@ -37,6 +37,7 @@ export type Node =
   | { readonly op: "claim"; readonly args: readonly [Node, Node] }
   /** The second, once the first has a value. */
   | { readonly op: "after"; readonly args: readonly [Node, Node] }
+  /** After the arguments come a value for each of `callee.captures`. */
   | { readonly op: "call"; readonly callee: Func; readonly args: readonly Node[] }
   /** A call of a function worked out at a run: the first is the function. */
   | { readonly op: "apply"; readonly args: readonly Node[] }
@@ -51,8 +52,13 @@ export class Binding {
   constructor(readonly id: number, readonly name: string, readonly owner: Func) {}
 }
 
+/** What a function reads of one around it: a parameter or a binding of that one. */
+export type Captured = { readonly owner: Func; readonly from: number | Binding };
+
 export class Func {
   body!: Node;
+  /** Each is a parameter of its own, after those it is written with. */
+  readonly captures: Captured[] = [];
   result: Kind = "any";
   readonly params: Kind[];
   /** The parameters it surely needs, by place. */
@@ -64,6 +70,16 @@ export class Func {
   constructor(readonly id: number, readonly name: string, readonly arity: number, /** True for a constant. */ readonly constant: boolean) {
     this.params = Array.from({ length: arity }, () => "any");
     this.strict = new Set(this.params.keys());
+  }
+  /** What stands in this function for a parameter or a binding of this one or of one around it. */
+  reads(c: Captured): Node {
+    if (c.owner === this) return c.from instanceof Binding ? { op: "bound", binding: c.from } : { op: "param", index: c.from };
+    let i = this.captures.findIndex((x) => x.owner === c.owner && x.from === c.from);
+    if (i < 0) {
+      i = this.captures.push(c) - 1;
+      this.strict.add(this.params.push("any") - 1);
+    }
+    return { op: "param", index: this.arity + i };
   }
 }
 

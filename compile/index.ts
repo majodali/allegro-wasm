@@ -123,7 +123,7 @@ function given(k: Kernel, x: unknown, kind: Kind, made: Made): Value {
 
 export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
   let root = f as unknown as V;
-  while (root instanceof Lazy) root = root.value;
+  while (root instanceof Lazy && root.done) root = root.value;
   if (!(root instanceof Fn)) return { ok: false, reason: "it is not a composed function" };
   let funcs: ReturnType<typeof lower>;
   const kindName = (name: string): V => (k.symbolData(name) as unknown as Quoted).inner;

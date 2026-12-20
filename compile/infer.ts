@@ -22,6 +22,8 @@ export function needsOf(n: Node, memo: Map<Binding, Needs>): Needs {
     case "refuse": return "all";
     case "bound": {
       let m = memo.get(n.binding);
+      // It may be read again in its own value, by a function in that.
+      if (m === undefined) memo.set(n.binding, new Set([n.binding]));
       if (m === undefined) memo.set(n.binding, (m = union(new Set([n.binding]), needsOf(n.binding.value, memo))));
       return m;
     }
@@ -115,6 +117,7 @@ function demands(funcs: readonly Func[]): Map<Func, Set<Kind>[]> {
     if (/^(get|count|kind|key|put|spelling|apply)$/.test(n.op)) ask(partsOf(n)[0], "any", f);
     // Two values of any kinds may be compared: that tells nothing of either.
     if (n.op === "call") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.callee) as Set<Kind>[])[i]]));
+    if (n.op === "function") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.func) as Set<Kind>[])[n.func.arity + i]]));
   });
   for (let changed = true; changed; ) {
     changed = false;
@@ -148,17 +151,18 @@ const fits = (n: Node, kind: Kind, f: Func): boolean => {
 export function infer(funcs: readonly Func[]): void {
   findStrict(funcs);
   const uses = demands(funcs);
-  const sites: [callee: Func, args: readonly Node[], from: Func][] = [];
+  const sites: [callee: Func, args: readonly Node[], from: Func, first: number][] = [];
   const bindings = new Map<Binding, Func>();
   for (const f of funcs) {
     f.params.forEach((_, i) => {
       const u = [...(uses.get(f) as Set<Kind>[])[i]];
       f.params[i] = u.length === 1 ? u[0] : "any";
       // Whoever calls it as a value does not know what it needs.
-      if (f.asValue && !f.strict.has(i)) f.lazy.add(i);
+      if (f.asValue && i < f.arity && !f.strict.has(i)) f.lazy.add(i);
     });
     each(f, (n) => {
-      if (n.op === "call") sites.push([n.callee, n.args, f]);
+      if (n.op === "call") sites.push([n.callee, n.args, f, 0]);
+      if (n.op === "function") sites.push([n.func, n.args, f, n.func.arity]);
       if (n.op === "bound") bindings.set(n.binding, f);
     });
   }
@@ -182,7 +186,8 @@ export function infer(funcs: readonly Func[]): void {
     const kind = (g: Gives): Kind => (g === undefined || g === "word" ? "any" : g);
     for (const b of bindings.keys()) b.kind = kind(bound.get(b));
     for (const f of funcs) f.result = f.constant ? "any" : kind(result.get(f));
-    for (const [callee, args, from] of sites) args.forEach((a, i) => {
+    for (const [callee, args, from, first] of sites) args.forEach((a, at) => {
+      const i = first + at;
       const g = givesOf(a, from);
       if (callee.params[i] !== "any" && g !== undefined && g !== "any" && !fits(a, callee.params[i], from)) {
         callee.params[i] = "any";

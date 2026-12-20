@@ -98,7 +98,7 @@ test("an argument of another kind, or too many of them, is the machine's to answ
 
 test("what is out of scope is refused with the reason", () => {
   assert.equal(reason("export f(x) => text.int(x)\n"), "the primitive text.int is not compiled");
-  assert.equal(reason("export f(x) => [1, 2, (y) => x + y]\n"), "a function in it reads a parameter of the function around it");
+  assert.equal(reason("export f(x) =>\n  g(y) => text.int(x) + y\n  g(1)\n"), "the primitive text.int is not compiled");
   assert.equal(reason("export f(x) =>\n  y = y + x\n  y\n"), "a binding reads itself");
 });
 

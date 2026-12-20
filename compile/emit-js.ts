@@ -96,6 +96,13 @@ class Shared {
   }
 }
 
+/** A function as a value: whoever calls it hands over values of any kind, or what evaluates them. */
+function codeOf(f: Func, captured: readonly string[]): string {
+  const own = Array.from({ length: f.arity }, (_, i) => `e${i}`);
+  const args = own.map((e, i) => (f.lazy.has(i) ? e : as(`F(${e})`, "any", f.params[i])));
+  return `new Code((${own.join(", ")}) => ${as(`f${f.id}(${[...args, ...captured].join(", ")})`, f.result, "any")}, ${f.arity})`;
+}
+
 type Held = ReadonlySet<Binding>;
 const NONE: Held = new Set();
 /** Where a value goes: it is the function's, or it is put in a variable. */
@@ -120,7 +127,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       case "text": return to(quoted(n.bytes), "text");
       case "truth": return to(String(n.value), "bool");
       case "symbol": return to(`k${shared.symbol(n.symbol)}`, "any");
-      case "function": return to(`m${n.func.id}`, "any");
+      case "function": return to(n.args.length === 0 ? `m${n.func.id}` : made(n.func, n.args.map((a, i) => handed(n.func, n.func.arity + i, a, held))), "any");
       case "constant": return to(`h${n.func.id}()`, "any");
       case "structure": {
         const args = n.args.map((a) => put(a, held)).join(", ");
@@ -169,6 +176,11 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       case "refuse": return "R()";
     }
   };
+  /** A function as a value. What it reads of this one is read when it is called. */
+  const made = (g: Func, captured: readonly string[]): string => {
+    closes = true;
+    return codeOf(g, captured);
+  };
   const handed = (callee: Func, i: number, a: Node, held: Held): string => (callee.lazy.has(i) ? put(a, held) : expr(a, callee.params[i], held));
 
   /** An expression nothing may need: its value where that is at hand, and otherwise what evaluates it. */
@@ -190,7 +202,8 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       return all.every((x) => x !== undefined) ? (all as string[]) : undefined;
     };
     switch (n.op) {
-      case "word": case "text": case "truth": case "symbol": case "function": return expr(n, "any", held);
+      case "function": return n.args.length === 0 ? expr(n, "any", held) : undefined;
+      case "word": case "text": case "truth": case "symbol": return expr(n, "any", held);
       case "constant": return `c${n.func.id}`;
       case "param": return f.lazy.has(n.index) ? `seen(p${n.index})` : expr(n, "any", held);
       case "bound": return held.has(n.binding) ? expr(n, "any", held) : ready(n.binding.value, held, room);
@@ -241,7 +254,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
     const walk = (n: Node): void => {
       if (n.op === "bound" && !out.has(n.binding)) {
         out.add(n.binding);
-        reads(n.binding).forEach((x) => out.add(x));
+        walk(n.binding.value);
       }
       partsOf(n).forEach(walk);
     };
@@ -255,9 +268,11 @@ function func(f: Func, mode: Mode, shared: Shared): string {
     // What it surely needs is evaluated first, each after what it reads.
     const needs = needsOf(n, memo);
     const held = new Set(before);
+    const working = new Set<Binding>();
     let text = "";
     const work = (b: Binding): void => {
-      if (held.has(b) || b === sink) return;
+      if (held.has(b) || b === sink || working.has(b)) return;
+      working.add(b);
       if (needs !== "all") for (const r of reads(b)) if (needs.has(r)) work(r);
       if (held.has(b)) return;
       variables.add(b);
@@ -297,7 +312,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
     [...later.values()].join("") + body.replaceAll("\0", own ? "a" : "p") + "  }",
     "}",
     ...(f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = f${f.id}()); }`] : []),
-    ...(f.asValue ? [`const m${f.id} = new Code((${names.map((i) => `a${i}`).join(", ")}) => ${as(`f${f.id}(${names.map((i) => (f.lazy.has(i) ? `a${i}` : as(`F(a${i})`, "any", f.params[i]))).join(", ")})`, f.result, "any")}, ${f.arity});`] : []),
+    ...(f.asValue && f.captures.length === 0 ? [`const m${f.id} = ${codeOf(f, [])};`] : []),
   ].join("\n");
 }
 
