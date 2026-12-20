@@ -40,3 +40,10 @@ value under at least that count. Using exactly that count also works and leaves 
 gave the unpatched kernel's results in `kernel.test.ts`, `fields.test.ts`,
 `specialize.test.ts` and `experiments.test.ts`. `standard/specialized.test.ts` did not finish
 in 330 seconds on any of the three, the unpatched one included, so it shows nothing yet.
+
+## Found later: `specialize` may lose a refutation
+
+`npx tsx survey/refusal.ts`. For `f(x) => (if x + 1 == 5 then 1 else 2) == 9`, `f("no")` is
+refuted as written and answers false once specialized: whichever way the condition comes out
+the whole is false, so the condition is dropped, and its refutation with it. Allegro at the pin
+does the same, without our patch. The compiler answers as the function it is given.

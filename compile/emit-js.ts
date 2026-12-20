@@ -1,4 +1,4 @@
-// From the form a function is compiled from (ir.ts) to JavaScript.
+// From the form a function is compiled from (ir.ts) to JavaScript, on what runtime-js.ts gives.
 //
 // There are two ways to hold an integer, and a text for each:
 //   "numbers"  a JavaScript number. Each operation checks that its answer is a whole number a
@@ -6,34 +6,19 @@
 //   "bigint"   a BigInt, wrapped to 64 bits after each operation: always right, and slower.
 // What refuses throws REFUSE. Whoever runs the code takes both up (index.ts).
 
-import { needsOf, partsOf, Unsupported, type Binding, type Func, type Node } from "./ir.js";
-
-export type Mode = "numbers" | "bigint";
-
-const HELPERS: Readonly<Record<Mode, string>> = {
-  numbers: `function X() { throw INEXACT; }
-function R() { throw REFUSE; }
-function C(t) { return t <= 9007199254740991 && t >= -9007199254740991 ? t : X(); }
-function D(a, b) { return b === 0 ? R() : (a - a % b) / b + 0; }
-function M(a, b) { return b === 0 ? R() : a % b + 0; }
-function I(x) { return x - x === 0 ? C(Math.trunc(x) + 0) : R(); }
-function N(x) { return x === x ? -x : R(); }`,
-  bigint: `function R() { throw REFUSE; }
-function W(t) { return BigInt.asIntN(64, t); }
-function D(a, b) { return b === 0n ? R() : W(a / b); }
-function M(a, b) { return b === 0n ? R() : a % b; }
-function I(x) {
-  if (x - x !== 0) return R();
-  const n = BigInt(Math.trunc(x));
-  return n === W(n) ? n : R();
-}
-function N(x) { return x === x ? -x : R(); }`,
-};
+import { givesOf, harmless, needsOf, type Needs } from "./infer.js";
+import { partsOf, PRIMITIVES, Unsupported, type Binding, type Func, type Kind, type Node } from "./ir.js";
+import { runtime, type Mode } from "./runtime-js.js";
 
 const JS: Readonly<Record<string, string>> = { lt: "<", gt: ">", le: "<=", ge: ">=", eq: "===", add: "+", sub: "-", mul: "*", div: "/" };
+const quoted = (bytes: string): string => `"${bytes.replace(/[^ !#-[\]-~]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`)}"`;
 
-function prim(name: string, a: string, b: string, mode: Mode): string {
+function prim(name: string, [a, b, c]: readonly string[], mode: Mode): string {
   const [of, op] = name.split(".");
+  if (name === "length") return mode === "numbers" ? `(${a}.length * 8)` : `BigInt(${a}.length * 8)`;
+  if (name === "slice") return `slice(${a}, ${b}, ${c})`;
+  if (name === "join") return `(${a} + ${b})`;
+  if (name === "int.text") return `String(${a})`;
   if (op === "lt" || op === "gt" || op === "le" || op === "ge" || op === "eq") return `(${a} ${JS[op]} ${b})`;
   if (name === "int.float") return mode === "numbers" ? a : `Number(${a})`;
   if (name === "float.int") return `I(${a})`;
@@ -48,105 +33,279 @@ function prim(name: string, a: string, b: string, mode: Mode): string {
   return `W(${a} ${JS[op]} ${b})`;
 }
 
-function literal(bits: bigint, kind: string, mode: Mode): string {
-  if (kind === "float") {
-    const d = new DataView(new ArrayBuffer(8));
-    d.setBigInt64(0, bits);
-    const x = d.getFloat64(0);
+const floatOf = (bits: bigint): number => {
+  const d = new DataView(new ArrayBuffer(8));
+  d.setBigInt64(0, bits);
+  return d.getFloat64(0);
+};
+const floatText = (x: number): string => (Object.is(x, -0) ? "(-0)" : `(${x})`);
+function literal(bits: bigint, want: Kind, mode: Mode): string {
+  const x = floatOf(bits);
+  if (want === "float") {
     if (Number.isNaN(x) && bits !== 0x7ff8000000000000n) throw new Unsupported("it holds a pattern that is not a number, and not the plain one");
-    return Object.is(x, -0) ? "(-0)" : `(${x})`;
+    return floatText(x);
   }
-  if (mode === "bigint") return `(${bits}n)`;
-  return Number.isSafeInteger(Number(bits)) ? `(${bits})` : "X()";
+  if (want === "text") {
+    let t = "";
+    for (let i = 56n; i >= 0n; i -= 8n) t += String.fromCharCode(Number((bits >> i) & 255n));
+    return quoted(t);
+  }
+  if (want === "bool") return "R()";
+  const small = Number.isSafeInteger(Number(bits));
+  // Of 64 bits nothing tells the kind of, those that make a float of an ordinary size are held as one.
+  if (want === "any" && !small && Math.abs(x) > 1e-100 && Math.abs(x) < 1e100) return `new Float(${floatText(x)})`;
+  return mode === "bigint" ? `(${bits}n)` : small ? `(${bits})` : "X()";
 }
 
-function func(f: Func, mode: Mode): string {
-  /** The bindings of the function: each has a variable, and one evaluated where it is first needed a flag beside it. */
-  const variables = new Set<Binding>();
-  const flagged = new Set<Binding>();
-  let loops = false;
-  type Held = ReadonlySet<Binding>;
+/** Code of one kind as code of another. */
+function as(code: string, from: Kind, to: Kind): string {
+  if (from === to) return code;
+  if (to === "any") return from === "float" ? `new Float(${code})` : code;
+  const x = from === "any" ? code : as(code, from, "any");
+  return `${{ int: "toInt", float: "toFloat", bool: "toBool", text: "toText" }[to]}(${x})`;
+}
 
-  const expr = (n: Node, held: Held): string => {
+/** What the functions share: a number for each symbol and for each shape of structure. */
+class Shared {
+  readonly symbols: object[] = [];
+  readonly read = new Set<number>();
+  readonly shapes = new Map<string, readonly number[]>();
+  symbol(s: object): number {
+    const i = this.symbols.indexOf(s);
+    return i >= 0 ? i : this.symbols.push(s) - 1;
+  }
+  shape(keys: readonly object[]): string {
+    const ids = keys.map((s) => this.symbol(s));
+    const name = `S${ids.join("_")}`;
+    this.shapes.set(name, ids);
+    return name;
+  }
+  text(): string {
+    return [
+      ...this.symbols.map((_, i) => `const k${i} = constants[${i}];`),
+      ...[...this.shapes].map(([name, ids]) => [
+        `class ${name} extends Structure { constructor(${ids.map((i) => `a${i}`).join(", ")}) { super(); ${ids.map((i) => `this.$${i} = a${i};`).join(" ")} } }`,
+        `${name}.prototype.names = [${ids.map((i) => `"$${i}"`).join(", ")}];`,
+        `${name}.prototype.keys = [${ids.map((i) => `k${i}`).join(", ")}];`,
+      ].join("\n")),
+      ...[...this.read].map((i) => [
+        `function get${i}(o) { let v = o.$${i}; if (v === undefined) R(); if (v instanceof Thunk) o.$${i} = v = force(v); return v; }`,
+        `function seen${i}(o) { return o === undefined ? undefined : seen(o.$${i}); }`,
+      ].join("\n")),
+    ].join("\n");
+  }
+}
+
+type Held = ReadonlySet<Binding>;
+const NONE: Held = new Set();
+/** Where a value goes: it is the function's, or it is put in a variable. */
+type Sink = "return" | Binding;
+
+function func(f: Func, mode: Mode, shared: Shared): string {
+  const memo = new Map<Binding, Needs>();
+  const reading = new Map<Binding, ReadonlySet<Binding>>();
+  /** The bindings with a variable, those that may have a value already, and those with a function that evaluates them where first needed. */
+  const variables = new Set<Binding>();
+  const begun = new Set<Binding>();
+  const later = new Map<Binding, string>();
+  let [loops, closes] = [false, false];
+
+  const giving = (n: Node): Kind | "word" | undefined => givesOf(n, f);
+
+  /** An expression evaluated, as code of this kind. */
+  const expr = (n: Node, want: Kind, held: Held): string => {
+    const to = (code: string, from: Kind): string => as(code, from, want);
     switch (n.op) {
-      case "bits": return literal(n.bits, n.rep.kind, mode);
-      case "truth": return String(n.value);
-      case "param": return `p${n.index}`;
-      case "refuse": return "R()";
-      case "prim": return prim(n.name, expr(n.args[0], held), n.args.length > 1 ? expr(n.args[1], held) : "", mode);
-      case "same": {
-        const [a, b] = [expr(n.args[0], held), expr(n.args[1], held)];
-        // Equality is of bits: zero is not minus zero, and what is not a number is itself.
-        return n.args[0].rep.kind === "float" ? `Object.is(${a}, ${b})` : `(${a} === ${b})`;
+      case "word": return literal(n.bits, want, mode);
+      case "text": return to(quoted(n.bytes), "text");
+      case "truth": return to(String(n.value), "bool");
+      case "symbol": return to(`k${shared.symbol(n.symbol)}`, "any");
+      case "function": return to(`m${n.func.id}`, "any");
+      case "constant": return to(`h${n.func.id}()`, "any");
+      case "structure": {
+        const args = n.args.map((a) => put(a, held)).join(", ");
+        return to(n.keys === undefined ? `new List([${args}])` : `new ${shared.shape(n.keys)}(${args})`, "any");
       }
-      case "if": return `(${expr(n.args[0], held)} ? ${expr(n.args[1], held)} : ${expr(n.args[2], held)})`;
-      case "call": return `f${n.callee.id}(${n.args.map((a) => expr(a, held)).join(", ")})`;
-      case "let": return expr(n.body, held);
+      case "param": return to(f.lazy.has(n.index) ? `(p${n.index} = F(p${n.index}))` : `p${n.index}`, f.params[n.index]);
       case "bound": {
-        const b = n.binding;
-        variables.add(b);
-        if (held.has(b)) return `v${b.id}`;
-        flagged.add(b);
-        return `(s${b.id} ? v${b.id} : (v${b.id} = ${expr(b.value as Node, held)}, s${b.id} = true, v${b.id}))`;
+        variables.add(n.binding);
+        return to(held.has(n.binding) ? `v${n.binding.id}` : `${asked(n.binding)}()`, n.binding.kind);
       }
+      case "prim": {
+        const [takes, gives] = PRIMITIVES[n.name];
+        return to(prim(n.name, n.args.map((a, i) => expr(a, takes[i], held)), mode), gives);
+      }
+      case "same": {
+        const [a, b] = n.args;
+        if (b.op === "symbol") return to(`sameSymbol(${expr(a, "any", held)}, ${expr(b, "any", held)})`, "bool");
+        if (a.op === "symbol") return to(`sameSymbol(${expr(b, "any", held)}, ${expr(a, "any", held)})`, "bool");
+        const [x, y] = [giving(a), giving(b)];
+        const kind = x === "word" ? y : y === "word" ? x : x === y ? x : "any";
+        if (kind === "int" || kind === "text" || kind === "bool") return to(`(${expr(a, kind, held)} === ${expr(b, kind, held)})`, "bool");
+        // Equality is of bits: zero is not minus zero, and what is not a number is itself.
+        if (kind === "float") return to(`Object.is(${expr(a, kind, held)}, ${expr(b, kind, held)})`, "bool");
+        return to(`same(${expr(a, "any", held)}, ${expr(b, "any", held)})`, "bool");
+      }
+      case "get": {
+        const [o, key] = n.args;
+        if (key.op === "symbol") {
+          const i = shared.symbol(key.symbol);
+          shared.read.add(i);
+          return to(`get${i}(${expr(o, "any", held)})`, "any");
+        }
+        return to(`get(${expr(o, "any", held)}, ${expr(key, "any", held)})`, "any");
+      }
+      case "count": return to(mode === "numbers" ? `count(${expr(n.args[0], "any", held)})` : `BigInt(count(${expr(n.args[0], "any", held)}))`, "int");
+      case "kind": return to(`kind(${expr(n.args[0], "any", held)})`, "any");
+      case "if": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : ${expr(n.args[2], want, held)})`;
+      case "claim": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : R())`;
+      case "after": return `(${expr(n.args[0], "any", held)}, ${expr(n.args[1], want, held)})`;
+      case "call": return to(`f${n.callee.id}(${n.args.map((a, i) => handed(n.callee, i, a, held)).join(", ")})`, n.callee.result);
+      case "apply": return to(`code(${expr(n.args[0], "any", held)}, ${n.args.length - 1})(${n.args.slice(1).map((a) => put(a, held)).join(", ")})`, "any");
+      case "let": return expr(n.body, want, held);
+      case "refuse": return "R()";
+    }
+  };
+  const handed = (callee: Func, i: number, a: Node, held: Held): string => (callee.lazy.has(i) ? put(a, held) : expr(a, callee.params[i], held));
+
+  /** An expression nothing may need: its value where that is at hand, and otherwise what evaluates it. */
+  const put = (n: Node, held: Held): string => {
+    if (n.op === "param" && f.lazy.has(n.index)) return `p${n.index}`;
+    if (n.op === "let") return put(n.body, held);
+    if (harmless(n, f) || (n.op === "bound" && held.has(n.binding))) return expr(n, "any", held);
+    const at = ready(n, held, { left: 24 });
+    closes = true;
+    const off = n.op === "bound" && n.binding.kind !== "float" ? `new Thunk(${(variables.add(n.binding), asked(n.binding))})` : `new Thunk(() => ${expr(n, "any", held)})`;
+    return at === undefined ? off : `((q = ${at}) !== undefined ? q : ${off})`;
+  };
+
+  /** Code that gives a value of kind "any" where it is at hand, and undefined where it is not. It evaluates nothing that may run long or refuse. */
+  const ready = (n: Node, held: Held, room: { left: number }): string | undefined => {
+    if (--room.left < 0) return undefined;
+    const parts = (of: readonly Node[]): string[] | undefined => {
+      const all = of.map((x) => ready(x, held, room));
+      return all.every((x) => x !== undefined) ? (all as string[]) : undefined;
+    };
+    switch (n.op) {
+      case "word": case "text": case "truth": case "symbol": case "function": return expr(n, "any", held);
+      case "constant": return `c${n.func.id}`;
+      case "param": return f.lazy.has(n.index) ? `seen(p${n.index})` : expr(n, "any", held);
+      case "bound": return held.has(n.binding) ? expr(n, "any", held) : ready(n.binding.value, held, room);
+      case "let": return ready(n.body, held, room);
+      case "get": {
+        if (n.args[1].op !== "symbol") return undefined;
+        const o = ready(n.args[0], held, room);
+        const i = shared.symbol(n.args[1].symbol);
+        shared.read.add(i);
+        return o === undefined ? undefined : `seen${i}(${o})`;
+      }
+      case "if": {
+        const all = parts(n.args);
+        return all && `ifSeen(${all.join(", ")})`;
+      }
+      case "same": {
+        const all = parts(n.args);
+        return all && `sameSeen(${all.join(", ")})`;
+      }
+      case "prim": {
+        const [of, op] = n.name.split(".");
+        if (!/^(add|sub|mul|lt|gt|le|ge)$/.test(op ?? "")) return undefined;
+        const all = parts(n.args);
+        if (all === undefined) return undefined;
+        const gives = PRIMITIVES[n.name][1];
+        const e = `a ${JS[op]} b${of === "int" && op === "mul" && mode === "numbers" ? " + 0" : ""}`;
+        return `${of}Seen(${all.join(", ")}, (a, b) => ${gives === "float" ? `new Float(${e})` : e})`;
+      }
+      default: return undefined;
     }
   };
 
-  /** The bindings an expression reads, those of the bindings it reads among them. */
-  const reads = (n: Node, out: Set<Binding>): Set<Binding> => {
-    if (n.op === "bound" && !out.has(n.binding)) {
-      out.add(n.binding);
-      reads(n.binding.value as Node, out);
+  /** The name of the function that evaluates a binding where it is first needed. */
+  const asked = (b: Binding): string => {
+    if (!later.has(b)) {
+      later.set(b, "");
+      closes = true;
+      begun.add(b);
+      later.set(b, `    const b${b.id} = () => {\n      if (v${b.id} !== undefined) return v${b.id};\n${run(b.value, NONE, "      ", b)}      return v${b.id};\n    };\n`);
     }
-    for (const p of partsOf(n)) reads(p, out);
+    return `b${b.id}`;
+  };
+  /** The bindings a binding's value reads, and what those read. */
+  const reads = (b: Binding): ReadonlySet<Binding> => {
+    const known = reading.get(b);
+    if (known !== undefined) return known;
+    const out = new Set<Binding>();
+    const walk = (n: Node): void => {
+      if (n.op === "bound" && !out.has(n.binding)) {
+        out.add(n.binding);
+        reads(n.binding).forEach((x) => out.add(x));
+      }
+      partsOf(n).forEach(walk);
+    };
+    walk(b.value);
+    reading.set(b, out);
     return out;
   };
 
-  /** An expression whose value is the function's. */
-  const tail = (n: Node, held: Held, pad: string): string => {
-    if (n.op === "let") {
-      // What the body surely needs is worked out first, each after what it reads: no flag is kept for it.
-      const needs = needsOf(n.body);
-      const now = new Set(held);
-      let text = "";
-      const work = (b: Binding): void => {
-        if (now.has(b) || flagged.has(b)) return;
-        for (const r of reads(b.value as Node, new Set())) if (needs !== "all" && needs.has(r)) work(r);
-        if (now.has(b) || flagged.has(b)) return;
-        const made = expr(b.value as Node, now);
-        variables.add(b);
-        now.add(b);
-        text += `${pad}v${b.id} = ${made};\n`;
-      };
-      if (needs !== "all") for (const b of needs) if (typeof b !== "number") work(b);
-      return text + tail(n.body, now, pad);
-    }
-    if (n.op === "if") return `${pad}if (${expr(n.args[0], held)}) {\n${tail(n.args[1], held, pad + "  ")}${pad}} else {\n${tail(n.args[2], held, pad + "  ")}${pad}}\n`;
+  /** Statements that evaluate an expression and put its value where it goes. */
+  const run = (n: Node, before: Held, pad: string, sink: Sink): string => {
+    // What it surely needs is evaluated first, each after what it reads.
+    const needs = needsOf(n, memo);
+    const held = new Set(before);
+    let text = "";
+    const work = (b: Binding): void => {
+      if (held.has(b) || b === sink) return;
+      if (needs !== "all") for (const r of reads(b)) if (needs.has(r)) work(r);
+      if (held.has(b)) return;
+      variables.add(b);
+      const known = begun.has(b);
+      begun.add(b);
+      text += known ? `${pad}if (v${b.id} === undefined) {\n${run(b.value, held, pad + "  ", b)}${pad}}\n` : run(b.value, held, pad, b);
+      held.add(b);
+    };
+    if (needs !== "all") for (const b of needs) if (typeof b !== "number") work(b);
+    return text + last(n, held, pad, sink);
+  };
+  const last = (n: Node, held: Held, pad: string, sink: Sink): string => {
+    if (n.op === "let") return last(n.body, held, pad, sink);
+    if (n.op === "if") return `${pad}if (${expr(n.args[0], "bool", held)}) {\n${run(n.args[1], held, pad + "  ", sink)}${pad}} else {\n${run(n.args[2], held, pad + "  ", sink)}${pad}}\n`;
+    if (n.op === "claim") return `${pad}if (!${expr(n.args[0], "bool", held)}) R();\n${run(n.args[1], held, pad, sink)}`;
+    if (n.op === "after") return `${pad}${expr(n.args[0], "any", held)};\n${run(n.args[1], held, pad, sink)}`;
+    if (sink !== "return") return `${pad}v${sink.id} = ${expr(n, sink.kind, held)};\n`;
     if (n.op === "call" && n.callee === f) {
       // A call of itself as its value goes round: no room is taken for each turn.
       loops = true;
       const changed = n.args.flatMap((a, i) => (a.op === "param" && a.index === i ? [] : [i]));
-      return `${changed.map((i) => `${pad}const t${i} = ${expr(n.args[i], held)};\n`).join("")}${changed.map((i) => `${pad}p${i} = t${i};\n`).join("")}${pad}continue L;\n`;
+      return `${changed.map((i) => `${pad}const t${i} = ${handed(f, i, n.args[i], held)};\n`).join("")}${changed.map((i) => `${pad}\0${i} = t${i};\n`).join("")}${pad}continue L;\n`;
     }
-    return `${pad}return ${expr(n, held)};\n`;
+    return `${pad}return ${expr(n, f.result, held)};\n`;
   };
 
-  const body = tail(f.body, new Set(), "    ");
-  const flags = [...flagged].map((b) => `s${b.id}`);
-  const names = [...[...variables].map((b) => `v${b.id}`), ...flags];
+  const body = run(f.body, NONE, "    ", "return");
+  // Where something evaluated later reads the parameters, each turn has its own.
+  const own = loops && closes;
+  const names = f.params.map((_, i) => i);
   return [
     `// ${f.name.replace(/[^\w. ()-]/g, "?")}`,
-    `function f${f.id}(${f.params.map((_, i) => `p${i}`).join(", ")}) {`,
-    ...(names.length > 0 ? [`  let ${names.join(", ")};`] : []),
+    `function f${f.id}(${names.map((i) => (own ? `a${i}` : `p${i}`)).join(", ")}) {`,
     loops ? "  L: for (;;) {" : "  {",
-    // Each turn evaluates its bindings anew.
-    ...(flags.length > 0 ? [`    ${flags.map((s) => `${s} = `).join("")}false;`] : []),
-    body + "  }",
+    ...(own && names.length > 0 ? [`    let ${names.map((i) => `p${i} = a${i}`).join(", ")};`] : []),
+    ...(variables.size > 0 ? [`    let ${[...variables].map((b) => `v${b.id}`).join(", ")};`] : []),
+    [...later.values()].join("") + body.replaceAll("\0", own ? "a" : "p") + "  }",
     "}",
+    ...(f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = f${f.id}()); }`] : []),
+    ...(f.asValue ? [`const m${f.id} = new Code((${names.map((i) => `a${i}`).join(", ")}) => ${as(`f${f.id}(${names.map((i) => (f.lazy.has(i) ? `a${i}` : as(`F(a${i})`, "any", f.params[i]))).join(", ")})`, f.result, "any")}, ${f.arity});`] : []),
   ].join("\n");
 }
 
-/** The text of a function body that takes INEXACT and REFUSE and gives the first of these functions. */
-export function emitJs(funcs: readonly Func[], mode: Mode): string {
-  return `"use strict";\n${HELPERS[mode]}\n${funcs.map((f) => func(f, mode)).join("\n")}\nreturn f0;\n`;
+export interface Emitted {
+  /** The text of a function body that takes HOST, and gives the first of the functions and the classes values are held in. */
+  readonly text: string;
+  /** HOST.constants: the symbols the text names. Symbol i is the property "$i" of a structure. */
+  readonly symbols: readonly object[];
+}
+export function emitJs(funcs: readonly Func[], mode: Mode): Emitted {
+  const shared = new Shared();
+  const text = funcs.map((f) => func(f, mode, shared)).join("\n");
+  return { symbols: shared.symbols, text: `"use strict";\n${runtime(mode)}\n${shared.text()}\n${text}\nreturn { run: f0, Thunk, Float, Structure, List, F };\n` };
 }

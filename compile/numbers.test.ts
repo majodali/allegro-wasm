@@ -3,37 +3,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createKernelOf } from "../next/kernel/create.js";
-import { compile, type Compiled } from "./index.js";
-import { evaluated, exported, shown, specialize, STEPS, value, type Host } from "./support.js";
+import { compile } from "./index.js";
+import { chance, reason, shown, specialize, STEPS, subject, value, type Host } from "./support.js";
 
 const MIN = -(2n ** 63n), MAX = 2n ** 63n - 1n, SAFE = 2n ** 53n - 1n;
-
-/** A text in both kernels, and a function of it compiled. */
-function subject(text: string) {
-  const [k, ref] = [createKernelOf("machine"), createKernelOf("reference")];
-  const [here, there] = [exported(k, text), exported(ref, text)];
-  const compiled = (name: string): Compiled => {
-    const c = compile(k, here.get(name)!);
-    assert.ok(c.ok, c.ok ? "" : `${name}: ${c.reason}`);
-    return c;
-  };
-  /** Runs it all ways, and gives how the compiled one answered. */
-  const same = (name: string, c: Compiled, args: readonly Host[]): string => {
-    const want = evaluated(k, here.get(name)!, args);
-    const a = c.call(args.map((x) => value(k, x)), STEPS);
-    const at = `${name}(${args.map((x) => (Object.is(x, -0) ? "-0" : String(x))).join(", ")}) by ${a.by}`;
-    assert.equal(shown(k, a.value, a.refuted), want, `${at}, against the machine`);
-    assert.equal(evaluated(ref, there.get(name)!, args), want, `${at}: the reference against the machine`);
-    return a.by;
-  };
-  return { k, here, compiled, same };
-}
-const reason = (text: string): string => {
-  const k = createKernelOf("machine");
-  const c = compile(k, exported(k, text).get("f")!);
-  return c.ok ? "compiled" : c.reason;
-};
 
 test("every integer operation answers as the kernel does at the edges of what each way holds", () => {
   const two = { add: "a + b", sub: "a - b", mul: "a * b", div: "a / b", mod: "a % b", lt: "a < b", gt: "a > b", le: "a <= b", ge: "a >= b", eq: "a == b" };
@@ -57,7 +30,7 @@ test("no integer is minus zero: one made a float is plain zero", () => {
 });
 
 test("every float operation answers as the kernel does, zeros and what is not a number among them", () => {
-  const two = { add: "float.add(a, b)", sub: "float.sub(a, b)", mul: "float.mul(a, b)", div: "float.div(a, b)", lt: "float.lt(a, b)", gt: "float.gt(a, b)", le: "float.le(a, b)", ge: "float.ge(a, b)", eq: "float.eq(a, b)", bits: "float.add(a, 0.0) == b" };
+  const two = { add: "float.add(a, b)", sub: "float.sub(a, b)", mul: "float.mul(a, b)", div: "float.div(a, b)", lt: "float.lt(a, b)", gt: "float.gt(a, b)", le: "float.le(a, b)", ge: "float.ge(a, b)", eq: "float.eq(a, b)", bits: "float.add(a, 0.0) == b", both: "float.mul(a, 1.0) == float.mul(b, 1.0)" };
   const s = subject([...Object.entries(two).map(([n, e]) => `export ${n}(a, b) => ${e}`), "export neg(a) => float.neg(a)", "export toInt(a) => float.int(a)", ""].join("\n"));
   const edges = [0, -0, 1, -1, 0.1, 1.5, -2.5, 1e300, 5e-324, Infinity, -Infinity, NaN, 2 ** 53, 2 ** 62, 2 ** 63, -(2 ** 63), -0.5];
   for (const name of Object.keys(two)) {
@@ -99,6 +72,13 @@ test("what is not needed is not evaluated, or does no harm", () => {
   for (const x of [0n, 1n, 2n, 9n, 50n]) s.same("turns", s.compiled("turns"), [x]);
 });
 
+test("an argument that may not be needed and calls a function is evaluated only where it is", () => {
+  const s = subject("loop(n) => if n == 0 then 0 else loop(n - 1)\npick(c, a) => if c == 0 then 0 else a + a\nexport f(x) => pick(x, loop(x - 5))\nexport both(x) => float.add(int.float(x + 1), x)\n");
+  for (const x of [0n, 5n, 9n]) s.same("f", s.compiled("f"), [x]);
+  // 64 bits are an integer and a float by turns.
+  for (const x of [0n, 1n, 4607182418800017408n]) s.same("both", s.compiled("both"), [x]);
+});
+
 test("a recursion too deep for the host's stack is answered by the machine", () => {
   const s = subject("down(n) => if n <= 0 then 0 else 1 + down(n - 1)\nexport depth(n) => down(n)\n");
   const c = s.compiled("depth");
@@ -117,24 +97,13 @@ test("an argument of another kind, or too many of them, is the machine's to answ
 });
 
 test("what is out of scope is refused with the reason", () => {
-  assert.equal(reason('export f(x) => x ++ "a"\n'), "the kernel's join is not compiled");
-  assert.equal(reason("export f(x) => {a: x}\n"), "it holds a structure");
-  assert.equal(reason("export f(x) => int.text(x)\n"), "the primitive int.text is not compiled");
-  assert.equal(reason("export f(g) => g(1)\n"), "it calls a function worked out at a run");
-  assert.equal(reason("export f(x) => float.add(int.float(x + 1), x)\n"), "one value is used both as int and as float");
+  assert.equal(reason("export f(x) => text.int(x)\n"), "the primitive text.int is not compiled");
+  assert.equal(reason("export f(x) => [1, 2, (y) => x + y]\n"), "a function in it reads a parameter of the function around it");
   assert.equal(reason("export f(x) =>\n  y = y + x\n  y\n"), "a binding reads itself");
-  assert.equal(reason("loop(n) => if n == 0 then 0 else loop(n - 1)\npick(c, a) => if c == 0 then 0 else a\nexport f(x) => pick(x, loop(x))\n"), "an argument of pick that may not be needed calls a function");
 });
 
 // ---- Programs made at random --------------------------------------------------
 
-/** A generator of numbers below n, the same each run. */
-const chance = (seed: number) => (n: number): number => {
-  seed = (seed + 0x6d2b79f5) | 0;
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  return ((t ^ (t >>> 14)) >>> 0) % n;
-};
 type T = "int" | "float" | "bool";
 interface Scope { readonly vars: readonly (readonly [string, T])[]; readonly calls: readonly { readonly name: string; readonly takes: readonly T[]; readonly gives: T }[] }
 

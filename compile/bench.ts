@@ -1,44 +1,47 @@
-// The plain loop on the machine and compiled. Run it with nothing beside it.
+// The surveyed programs on the machine and compiled. Run it with nothing beside it.
 //
 //   npm run bench
 
 import { createKernelOf } from "../next/kernel/create.js";
+import { subjects } from "../survey/programs.js";
 import { compile } from "./index.js";
-import { exported, shown, specialize, STEPS, value } from "./support.js";
+import { evaluated, exported, shown, specialize, STEPS, value } from "./support.js";
 
 const median = (xs: readonly number[]): number => [...xs].sort((a, b) => a - b)[xs.length >> 1];
-const timed = (f: () => void, runs: number): number => {
+const once = (f: () => void): number => {
+  const t0 = performance.now();
+  f();
+  return performance.now() - t0;
+};
+/** The first run, and the median once the host has settled. */
+const timed = (f: () => void, runs: number): { first: number; settled: number } => {
+  const first = once(f);
   for (let i = 0; i < runs; i++) f();
-  return median(Array.from({ length: runs }, () => {
-    const t0 = performance.now();
-    f();
-    return performance.now() - t0;
-  }));
+  return { first, settled: median(Array.from({ length: runs }, () => once(f))) };
 };
 
-const k = createKernelOf("machine");
-const total = exported(k, "sum(i, n, acc) => if i > n then acc else sum(i + 1, n, acc + i)\nexport total(n, from) => sum(1, n, from)\n").get("total")!;
-const t0 = performance.now();
-const special = specialize(k, total)!;
-const t1 = performance.now();
-const c = compile(k, special);
-const t2 = performance.now();
-if (!c.ok) throw new Error(c.reason);
-console.log(`specializing ${(t1 - t0).toFixed(2)} ms, compiling ${(t2 - t1).toFixed(2)} ms, the first time each is done`);
-// The second total starts beyond what a number holds exactly, so the loop runs on BigInt.
-for (const [way, from] of [["numbers", 0n], ["bigint", 2n ** 60n]] as const) {
-  const args = [value(k, 100_000n), value(k, from)];
-  let [a, b] = ["", ""];
-  const machine = timed(() => {
-    const r = k.evaluate(k.expression(total, args), STEPS);
-    a = shown(k, k.current(r.value), r.refuted);
-  }, 5);
-  const ours = timed(() => {
-    const r = c.call(args);
-    if (r.by !== way) throw new Error(`answered by ${r.by}`);
-    b = shown(k, r.value, r.refuted);
-  }, 100);
-  if (a !== b) throw new Error("the answers differ");
-  console.log(`loop of 100,000 by ${way}: machine ${machine.toFixed(1)} ms, compiled ${ours.toFixed(3)} ms, ${Math.round(machine / ours)}x`);
+for (const s of subjects) for (const { name, timed: input } of s.functions) {
+  if (input === undefined) continue;
+  const k = createKernelOf("machine");
+  const written = exported(k, s.text).get(name)!;
+  const args = [value(k, input)];
+  const want = evaluated(k, written, [input]);
+  const machine = timed(() => k.evaluate(k.expression(written, args), STEPS), 3).settled;
+  console.log(`${s.name} ${name}: machine ${machine.toFixed(1)} ms`);
+  let special = written;
+  const specializing = once(() => { special = specialize(k, written, 50_000n)!; });
+  for (const [how, f] of [["as written", written], ["specialized", special]] as const) {
+    let c = compile(k, f);
+    const compiling = once(() => { c = compile(k, f); });
+    if (!c.ok) throw new Error(c.reason);
+    const { call } = c;
+    const a = call(args, STEPS);
+    if (shown(k, a.value, a.refuted) !== want) throw new Error("the answers differ");
+    if (a.by === "machine") {
+      console.log(`  ${how}: left to the machine, ${a.why}`);
+      continue;
+    }
+    const t = timed(() => void call(args, STEPS), 30);
+    console.log(`  ${how}, by ${a.by}: ${t.settled.toFixed(3)} ms, ${Math.round(machine / t.settled)}x (${how === "specialized" ? `specializing ${specializing.toFixed(1)} ms, ` : ""}compiling ${compiling.toFixed(1)} ms)`);
+  }
 }
-console.log(c.source("numbers"));

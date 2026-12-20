@@ -1,10 +1,13 @@
 // What the tests and the bench share: an Allegretto text loaded in a kernel, values to and
 // from host ones, and `specialize` applied.
 
+import assert from "node:assert/strict";
 import { emitTimed } from "../next/corpus/speed/programs.js";
+import { createKernelOf } from "../next/kernel/create.js";
 import type { Kernel, Value } from "../next/kernel/interface.js";
 import { load } from "../next/kernel/saved-program.js";
 import { shipped } from "../next/prims/index.js";
+import { compile, type Compiled } from "./index.js";
 
 export const STEPS = { steps: 50_000_000 };
 
@@ -17,10 +20,16 @@ export function exported(k: Kernel, text: string): Map<string, Value> {
   return new Map(k.entriesOf(m).map(([key, v]) => [k.symbolName(key as Value), k.current(k.evaluate(v, STEPS).value)] as const));
 }
 
-/** An integer is a bigint, a float a number. */
-export type Host = bigint | number | boolean;
+/** An integer is a bigint, a float a number, a text a string. A list has no keys. */
+export type Host = bigint | number | boolean | string | { readonly symbol: string } | readonly Host[] | { readonly entries: Readonly<Record<string, Host>> };
 export function value(k: Kernel, x: Host): Value {
   if (typeof x === "boolean") return k.bits(Uint8Array.of(x ? 1 : 0), 1);
+  if (typeof x === "string") return k.bits(new TextEncoder().encode(x));
+  if (typeof x === "object") {
+    if ("symbol" in x) return k.symbolData(x.symbol);
+    if ("entries" in x && !Array.isArray(x)) return k.structure(Object.entries(x.entries as Record<string, Host>).map(([key, e]) => [k.symbol(key), value(k, e)] as const));
+    return k.structure((x as readonly Host[]).map((e) => [null, value(k, e)] as const));
+  }
   const b = new Uint8Array(8);
   const d = new DataView(b.buffer);
   if (typeof x === "bigint") d.setBigInt64(0, x);
@@ -28,9 +37,19 @@ export function value(k: Kernel, x: Host): Value {
   else d.setFloat64(0, x);
   return k.bits(b);
 }
-/** The bits of a value, to compare. */
-export const shown = (k: Kernel, v: Value, refuted: boolean): string =>
-  refuted ? "refuted" : k.kind(v) === "bits" ? `${k.bitsOf(v).bitLength}:${Buffer.from(k.bitsOf(v).bytes).toString("hex")}` : k.kind(v);
+/** A value as text, to compare: its bits, and the entries of a structure, each evaluated. */
+export function shown(k: Kernel, v: Value, refuted: boolean): string {
+  if (refuted) return "refuted";
+  const kind = k.kind(v);
+  if (kind === "bits") return `${k.bitsOf(v).bitLength}:${Buffer.from(k.bitsOf(v).bytes).toString("hex")}`;
+  if (kind === "symbol") return `\`${k.symbolName(v)}`;
+  if (kind !== "structure") return kind;
+  return `{${k.entriesOf(v).map(([key, e]) => {
+    const r = k.evaluate(e, STEPS);
+    if (!r.refuted && r.ended !== "complete") throw new Error(`an entry ${r.ended}`);
+    return `${key === null ? "" : `${k.symbolName(key)}: `}${shown(k, k.current(r.value), r.refuted)}`;
+  }).join(", ")}}`;
+}
 
 export function evaluated(k: Kernel, f: Value, args: readonly Host[]): string {
   const r = k.evaluate(k.expression(f, args.map((x) => value(k, x))), STEPS);
@@ -44,3 +63,39 @@ export function specialize(k: Kernel, f: Value, steps = 20_000n): Value | undefi
   const v = k.current(r.value);
   return !r.refuted && r.ended === "complete" && k.kind(v) === "composed-function" ? v : undefined;
 }
+
+/** A text in both kernels, and a function of it compiled. */
+export function subject(text: string) {
+  const [k, ref] = [createKernelOf("machine"), createKernelOf("reference")];
+  const [here, there] = [exported(k, text), exported(ref, text)];
+  const compiled = (name: string): Compiled => {
+    const c = compile(k, here.get(name)!);
+    assert.ok(c.ok, c.ok ? "" : `${name}: ${c.reason}`);
+    return c;
+  };
+  /** Runs it all ways, and gives how the compiled one answered. */
+  const same = (name: string, c: Compiled, args: readonly Host[], slow = true, f: Value = here.get(name)!): string => {
+    const want = evaluated(k, f, args);
+    const a = c.call(args.map((x) => value(k, x)), STEPS);
+    const at = `${name}(${args.map((x) => (typeof x === "object" ? "{...}" : Object.is(x, -0) ? "-0" : String(x))).join(", ")}) by ${a.by}`;
+    assert.equal(shown(k, a.value, a.refuted), want, `${at}, against the machine`);
+    // The reference kernel evaluates on the host's stack, and is slow: it is left out of the larger cases.
+    if (slow) assert.equal(evaluated(ref, there.get(name)!, args), want, `${at}: the reference against the machine`);
+    return a.by;
+  };
+  return { k, here, compiled, same };
+}
+/** Why the function f of a text is not compiled. */
+export const reason = (text: string): string => {
+  const k = createKernelOf("machine");
+  const c = compile(k, exported(k, text).get("f")!);
+  return c.ok ? "compiled" : c.reason;
+};
+
+/** A generator of numbers below n, the same each run. */
+export const chance = (seed: number) => (n: number): number => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) % n;
+};
