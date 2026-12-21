@@ -31,7 +31,7 @@ Node 22, after `npm ci`.
 
 ## Where it stands (2026-12-20)
 
-Work is on the branch `compile-to-js`. Steps 1 to 4 of the plan are done. Values that carry fields and
+Work is on the branch `main`. Steps 1 to 4 of the plan are done. Values that carry fields and
 functions handed over were added after that, and are done too: 46 of 46 tests pass, and compiled code
 answers all 838 `m4` calls, as both kernels do.
 
