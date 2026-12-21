@@ -9,7 +9,7 @@
 
 export type Mode = "numbers" | "bigint";
 
-const COMMON = `const { INEXACT, REFUSE, Sym, constants, kinds, property, properties, spelling } = HOST;
+const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling } = HOST;
 function X() { throw INEXACT; }
 function R() { throw REFUSE; }
 
@@ -20,7 +20,6 @@ function force(t) {
   return t.v;
 }
 function F(x) { return x instanceof Thunk ? force(x) : x; }
-let q;
 
 class Float { constructor(x) { this.x = x; } }
 class Code { constructor(code, arity) { this.code = code; this.arity = arity; } }
@@ -165,12 +164,11 @@ function intSeen(a, b, f) {
 `,
 };
 
-// Put before code that may meet fields, and no other. A value that carries some is held, where its kind
+// For code that may meet fields. A value that carries some is held, where its kind
 // is "any", as a Carrying: the value, one field, and the fields written before it. What is held as an
 // integer, a float, a truth or a text carries nothing. `from` is what the kernel has for a value: one
 // that is answered goes back as that, with whatever is in it.
-const FIELDS = `const { sources } = HOST;
-class Carrying { constructor(value, name, held, rest) { this.value = value; this.name = name; this.held = held; this.rest = rest; this.from = undefined; } }
+const FIELDS = `class Carrying { constructor(value, name, held, rest) { this.value = value; this.name = name; this.held = held; this.rest = rest; this.from = undefined; } }
 function U(x) { return x instanceof Carrying ? x.value : x; }
 function heldAt(x, name) {
   for (let c = x instanceof Carrying ? x : undefined; c !== undefined; c = c.rest) if (c.name === name) return c.held;
@@ -196,4 +194,12 @@ function from(x, v) {
 }
 `;
 
-export const runtime = (mode: Mode, fields: boolean): string => COMMON + OWN[mode] + (fields ? FIELDS : "");
+/** What the runtime gives the code compiled on it, by name. */
+export const runtimeNames = (mode: Mode): readonly string[] => [...(COMMON + OWN[mode] + FIELDS).matchAll(/^(?:function|class|const) (\w+)/gm)].map((m) => m[1]);
+
+/**
+ * The text of a function body that takes HOST and gives the runtime: one for all the code compiled for a
+ * kernel in one way of holding an integer, so that values pass from one function compiled to another as
+ * they are. Code that meets no fields uses none of what is for them.
+ */
+export const runtime = (mode: Mode): string => `"use strict";\n${COMMON}${OWN[mode]}${FIELDS}return { ${runtimeNames(mode).join(", ")} };\n`;

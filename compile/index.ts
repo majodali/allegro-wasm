@@ -8,11 +8,11 @@
 // the claims it decides. A structure is answered with its entries worked out.
 
 import type { Kernel, Limits, Value } from "../next/kernel/interface.js";
-import { Bits, CellV, Fn, Lazy, NameRef, Quoted, Struct, Sym, type V } from "../next/kernel/values.js";
-import { emitJs } from "./emit-js.js";
+import { Bits, CellV, Fn, KernelPrim, Lazy, NameRef, Prim, Quoted, Struct, Sym, type V } from "../next/kernel/values.js";
+import { emitJs, Symbols } from "./emit-js.js";
 import { Unsupported, type Func, type Kind } from "./ir.js";
 import { bytesText, droppedByAll, lower } from "./lower.js";
-import type { Mode } from "./runtime-js.js";
+import { runtime, type Mode } from "./runtime-js.js";
 
 export interface Answer {
   readonly value: Value;
@@ -38,22 +38,101 @@ const REFUSE = { name: "refuse" };
 /** Thrown where code that knows nothing of fields is given a value that carries some. */
 const CARRIES = { name: "carries" };
 const PLAIN_NAN = 0x7ff8000000000000n;
+/** Thrown where what was handed over is not compiled: the call goes to the machine, for this reason. */
+class NotHanded {
+  constructor(readonly why: string) {}
+}
+/** What a call that hands over what is not compiled is answered with, and why. */
+export const HANDED = "what it was handed is not compiled: ";
 
 interface Carried { readonly value: unknown; readonly name: Sym; readonly held: unknown; readonly rest: Carried | undefined; from: V | undefined }
 
-/** The compiled functions in one way of holding an integer, and the classes it holds values in (runtime-js.ts). */
-interface Made {
-  readonly run: (...args: unknown[]) => unknown;
+interface CodeValue { code: (...args: unknown[]) => unknown; readonly arity: number; from?: V }
+/** The runtime (runtime-js.ts): the classes values are held in, and what reads them. */
+interface Runtime {
   readonly Thunk: new (f: () => unknown) => object;
   readonly Float: new (x: number) => { readonly x: number };
   readonly Structure: new () => { names?: string[]; keys?: Sym[]; [property: string]: unknown };
   readonly List: new (items: unknown[]) => { readonly items: unknown[]; readonly length: number };
+  readonly Code: new (code: (...args: unknown[]) => unknown, arity: number) => CodeValue;
   readonly F: (x: unknown) => unknown;
-  /** Only where the code may meet fields. A Carrying holds the fields written before its own in `rest`. */
-  readonly Carrying?: new () => Carried;
-  readonly carry?: (x: unknown, name: Sym, held: unknown) => Carried;
+  /** A Carrying holds the fields written before its own in `rest`. */
+  readonly Carrying: new () => Carried;
+  readonly carry: (x: unknown, name: Sym, held: unknown) => Carried;
+}
+/**
+ * What all the code compiled for one kernel shares: a runtime for each way of holding an integer, and how
+ * symbols are numbered. A function handed over is compiled once, for code that meets fields or not.
+ */
+interface World {
+  readonly k: Kernel;
+  readonly symbols: Symbols;
+  readonly runtimes: Partial<Record<Mode, Runtime>>;
+  readonly handed: Record<"plain" | "fields", WeakMap<Fn, Partial<Record<Mode, CodeValue>>>>;
+}
+const worlds = new WeakMap<Kernel, World>();
+const worldOf = (k: Kernel): World => {
+  let w = worlds.get(k);
+  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), runtimes: {}, handed: { plain: new WeakMap(), fields: new WeakMap() } }));
+  return w;
+};
+const runtimeOf = (w: World, mode: Mode): Runtime => {
+  const kindName = (name: string): V => (w.k.symbolData(name) as unknown as Quoted).inner;
+  const kinds = { bits: kindName("bits"), symbol: kindName("symbol"), structure: kindName("structure"), function: kindName("function") };
+  const spelling = (s: Sym): string => bytesText(new TextEncoder().encode(s.fqn));
+  const property = (s: Sym): string => `$${w.symbols.number(s)}`;
+  const properties = { has: (s: Sym) => w.symbols.has(s), get: property };
+  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling }));
+};
+
+/** The compiled functions in one way of holding an integer, on the runtime of their kernel. */
+interface Made extends Runtime {
+  readonly world: World;
+  readonly mode: Mode;
+  /** True where the code may meet fields. */
+  readonly fields: boolean;
+  readonly run: (...args: unknown[]) => unknown;
+  /** The first function as a value. */
+  readonly value: CodeValue;
   /** The property an entry with this key has. */
   readonly property: (s: Sym) => string;
+}
+const make = (w: World, funcs: readonly Func[], mode: Mode): Made => {
+  const rt = runtimeOf(w, mode);
+  const { text, symbols, sources } = emitJs(funcs, mode, w.symbols);
+  const made = new Function("RT", "HOST", text)(rt, { constants: symbols, sources });
+  return { ...rt, ...made, world: w, mode, fields: funcs[0].fields, property: (s: Sym) => `$${w.symbols.number(s)}` };
+};
+
+/**
+ * A function handed over, as compiled code holds it: compiled when first called, on the same runtime and
+ * for the same fields, and called as it is. Where it is not compiled, the call that was given it goes to the
+ * machine when it is first called. It goes back as the function it was.
+ */
+function handedOver(fn: Fn, made: Made): CodeValue {
+  const { world: w, mode } = made;
+  const by = w.handed[made.fields ? "fields" : "plain"];
+  let at = by.get(fn);
+  if (at === undefined) by.set(fn, (at = {}));
+  let c = at[mode];
+  if (c === undefined) {
+    const it: CodeValue = (c = at[mode] = new made.Code((...args: unknown[]): unknown => (it.code = compiledFor(fn, made))(...args), fn.params.length));
+    it.from = fn;
+  }
+  return c;
+}
+function compiledFor(fn: Fn, made: Made): (...args: unknown[]) => unknown {
+  let funcs: readonly Func[];
+  try {
+    funcs = lower(made.world.k, fn, made.fields, true);
+  } catch (e) {
+    if (!(e instanceof Unsupported)) throw e;
+    const why = new NotHanded(e.message);
+    return () => { throw why; };
+  }
+  // It meets fields, and what calls it may not: that is compiled again, for fields, and calls it again.
+  if (funcs[0].fields && !made.fields) return () => { throw CARRIES; };
+  return make(made.world, funcs, made.mode).value.code;
 }
 
 /** What a name is bound to, where that is worked out. */
@@ -86,17 +165,17 @@ const refuse = (): never => {
 /** What is taken when first needed. Where it is answered as it was given, it goes back as that. */
 function waiting(v: V, mode: Mode, made: Made): object {
   const t = new made.Thunk(() => taken(v, "any", mode, made));
-  return made.carry === undefined ? t : Object.assign(t, { from: v });
+  return made.fields ? Object.assign(t, { from: v }) : t;
 }
 
 /** An argument as compiled code holds it, where it takes this kind. What is not of the kind is refused. */
 function taken(v0: V, kind: Kind, mode: Mode, made: Made): unknown {
   const v = settled(v0);
-  const fields = v instanceof Bits || v instanceof Struct ? v.fields : undefined;
-  if (fields !== undefined && made.carry === undefined) throw CARRIES;
+  const fields = v instanceof Bits || v instanceof Struct || v instanceof Fn ? v.fields : undefined;
+  if (fields !== undefined && !made.fields) throw CARRIES;
   if (fields !== undefined && ![...fields.keys()].every(droppedByAll)) return refuse();
   let x = contentTaken(v, kind, mode, made);
-  if (made.carry === undefined || kind !== "any") return x;
+  if (!made.fields || kind !== "any") return x;
   for (const [name, held] of fields ?? []) x = made.carry(x, name, waiting(held, mode, made));
   return fields !== undefined || x instanceof made.Structure ? Object.assign(x as object, { from: v }) : x;
 }
@@ -120,6 +199,8 @@ function contentTaken(v: V | undefined, kind: Kind, mode: Mode, made: Made): unk
   }
   if (kind !== "any") return refuse();
   if (v instanceof Quoted && v.inner instanceof Sym) return v.inner;
+  if (v instanceof Fn) return handedOver(v, made);
+  if (v instanceof Prim || v instanceof KernelPrim) throw new NotHanded("a primitive, as a value");
   if (v instanceof Struct) {
     // An entry is taken when it is read: one that is not worked out, or not taken, stands in the way of nothing else.
     const entry = (e: V): unknown => waiting(e, mode, made);
@@ -137,11 +218,12 @@ function contentTaken(v: V | undefined, kind: Kind, mode: Mode, made: Made): unk
 
 /** What compiled code answers, as a value of the kernel. */
 function given(k: Kernel, x: unknown, kind: Kind, made: Made): Value {
-  const from = made.carry !== undefined && typeof x === "object" ? (x as { from?: Value }).from : undefined;
+  if (x instanceof made.Code) return (x.from as unknown as Value | undefined) ?? refuse();
+  const from = made.fields && typeof x === "object" ? (x as { from?: Value }).from : undefined;
   // A constant goes back as its name: what that is tied to was worked out here, and not yet there.
   if (from !== undefined) return (from as unknown) instanceof NameRef || (from as unknown) instanceof Lazy ? k.current(k.evaluate(from).value) : from;
   const entry = (e: unknown): Value => (e instanceof made.Thunk && (e as { from?: Value }).from) || given(k, made.F(e), "any", made);
-  if (made.Carrying !== undefined && x instanceof made.Carrying) {
+  if (made.fields && x instanceof made.Carrying) {
     const content = settled(given(k, x.value, "any", made) as unknown as V);
     // Bits were made here. A structure may be one that was handed over, which does not carry what this does.
     const v = content instanceof Bits ? content : content instanceof Struct ? new Struct(content.entries) : refuse();
@@ -173,25 +255,13 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
   while (root instanceof Lazy && root.done) root = root.value;
   if (!(root instanceof Fn)) return { ok: false, reason: "it is not a composed function" };
   const fn = root;
-  const kindName = (name: string): V => (k.symbolData(name) as unknown as Quoted).inner;
-  const kinds = { bits: kindName("bits"), symbol: kindName("symbol"), structure: kindName("structure"), function: kindName("function") };
-  const spelling = (s: Sym): string => bytesText(new TextEncoder().encode(s.fqn));
-  const make = (funcs: readonly Func[], mode: Mode): Made => {
-    const { text, symbols, sources } = emitJs(funcs, mode);
-    const properties = new Map(symbols.map((s, i) => [s as Sym, `$${i}`] as const));
-    const property = (s: Sym): string => {
-      let p = properties.get(s);
-      if (p === undefined) properties.set(s, (p = `$${properties.size}`));
-      return p;
-    };
-    return { ...new Function("HOST", text)({ INEXACT, REFUSE, Sym, constants: symbols, sources, kinds, property, properties, spelling }), property } as Made;
-  };
+  const w = worldOf(k);
   /** The functions compiled: for values that carry no fields, or for any. A string is why they are not. */
   interface Version { readonly funcs: readonly Func[]; readonly made: Partial<Record<Mode, Made>> }
   const versionOf = (fields: boolean): Version | string => {
     try {
       const funcs = lower(k, fn, fields);
-      return { funcs, made: { numbers: make(funcs, "numbers") } };
+      return { funcs, made: { numbers: make(w, funcs, "numbers") } };
     } catch (e) {
       if (e instanceof Unsupported) return e.message;
       throw e;
@@ -213,7 +283,7 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
     for (let mode: Mode = "numbers"; ; ) {
       const { funcs, made } = version;
       try {
-        const m = (made[mode] ??= make(funcs, mode));
+        const m = (made[mode] ??= make(w, funcs, mode));
         const value = given(k, m.run(...args.map((a, i) => taken(a as unknown as V, funcs[0].params[i], mode, m))), funcs[0].result, m);
         return { value, refuted: false, ended: "complete", by: mode };
       } catch (e) {
@@ -223,6 +293,7 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
           if (typeof other === "string") return machine(other);
           version = other;
         } else if (e === REFUSE) return machine("it refuses, or was given what compiled code does not take");
+        else if (e instanceof NotHanded) return machine(HANDED + e.why);
         // The host's stack ran out: the machine keeps a stack of its own.
         else if (e instanceof RangeError) return machine("the host's stack ran out");
         else throw e;

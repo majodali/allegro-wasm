@@ -8,7 +8,7 @@
 
 import { carriesOf, givesOf, harmless, needsOf, type Needs } from "./infer.js";
 import { partsOf, PRIMITIVES, Unsupported, type Binding, type Func, type Kind, type Node } from "./ir.js";
-import { runtime, type Mode } from "./runtime-js.js";
+import { runtimeNames, type Mode } from "./runtime-js.js";
 
 const JS: Readonly<Record<string, string>> = { lt: "<", gt: ">", le: "<=", ge: ">=", eq: "===", add: "+", sub: "-", mul: "*", div: "/" };
 const quoted = (bytes: string): string => `"${bytes.replace(/[^ !#-[\]-~]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`)}"`;
@@ -65,14 +65,33 @@ function as(code: string, from: Kind, to: Kind): string {
   return `${{ int: "toInt", float: "toFloat", bool: "toBool", text: "toText" }[to]}(${x})`;
 }
 
+/**
+ * A number for each symbol: symbol i is the constant HOST.constants[i], and an entry with it as its key is
+ * the property "$i" of a structure. All that is compiled on one runtime numbers them alike.
+ */
+export class Symbols {
+  readonly all: object[] = [];
+  private readonly at = new Map<object, number>();
+  number(s: object): number {
+    let i = this.at.get(s);
+    if (i === undefined) this.at.set(s, (i = this.all.push(s) - 1));
+    return i;
+  }
+  has(s: object): boolean {
+    return this.at.has(s);
+  }
+}
+
 /** What the functions share: a number for each symbol and for each shape of structure. */
 class Shared {
-  readonly symbols: object[] = [];
   readonly read = new Set<number>();
   readonly shapes = new Map<string, readonly number[]>();
+  readonly used = new Set<number>();
+  constructor(readonly symbols: Symbols) {}
   symbol(s: object): number {
-    const i = this.symbols.indexOf(s);
-    return i >= 0 ? i : this.symbols.push(s) - 1;
+    const i = this.symbols.number(s);
+    this.used.add(i);
+    return i;
   }
   shape(keys: readonly object[]): string {
     const ids = keys.map((s) => this.symbol(s));
@@ -82,7 +101,7 @@ class Shared {
   }
   text(): string {
     return [
-      ...this.symbols.map((_, i) => `const k${i} = constants[${i}];`),
+      ...[...this.used].map((i) => `const k${i} = constants[${i}];`),
       ...[...this.shapes].map(([name, ids]) => [
         `class ${name} extends Structure { constructor(${ids.map((i) => `a${i}`).join(", ")}) { super(); ${ids.map((i) => `this.$${i} = a${i};`).join(" ")} } }`,
         `${name}.prototype.names = [${ids.map((i) => `"$${i}"`).join(", ")}];`,
@@ -341,16 +360,17 @@ function func(f: Func, mode: Mode, shared: Shared): string {
 }
 
 export interface Emitted {
-  /** The text of a function body that takes HOST, and gives the first of the functions and the classes values are held in. */
+  /** The text of a function body that takes RT, the runtime (runtime-js.ts), and HOST. It gives the first of the functions, as it is called and as a value. */
   readonly text: string;
-  /** HOST.constants: the symbols the text names. Symbol i is the property "$i" of a structure. */
+  /** HOST.constants: the symbols, numbered (Symbols). */
   readonly symbols: readonly object[];
   /** HOST.sources: for each function that is a constant, what the kernel evaluates to the same value. */
   readonly sources: readonly (object | undefined)[];
 }
-export function emitJs(funcs: readonly Func[], mode: Mode): Emitted {
-  const shared = new Shared();
+/** `symbols`: how those already compiled on the same runtime number them. */
+export function emitJs(funcs: readonly Func[], mode: Mode, symbols = new Symbols()): Emitted {
+  const shared = new Shared(symbols);
   const text = funcs.map((f) => func(f, mode, shared)).join("\n");
-  const { fields } = funcs[0];
-  return { symbols: shared.symbols, sources: funcs.map((f) => f.source), text: `"use strict";\n${runtime(mode, fields)}\n${shared.text()}\n${text}\nreturn { run: f0, Thunk, Float, Structure, List, F${fields ? ", Carrying, carry" : ""} };\n` };
+  const head = `"use strict";\nconst { ${runtimeNames(mode).join(", ")} } = RT;\nconst { constants, sources } = HOST;\nlet q;\n`;
+  return { symbols: symbols.all, sources: funcs.map((f) => f.source), text: `${head}${shared.text()}\n${text}\nreturn { run: f0, value: ${codeOf(funcs[0], [])} };\n` };
 }

@@ -57,7 +57,8 @@ else c.reason;                       // why it stays on the machine
 
 - **Deep recursion.** The host's stack is about 1 MB. `spell` over 4,096 letters does not fit.
 - **What refuses**, so that the machine gives the reason.
-- **An answer that holds a function**, and a part of a text that is not whole bytes.
+- **An answer that holds a function made in compiled code**, and a part of a text that is not whole bytes.
+  A function that was handed over goes back as itself.
 
 ## Not compiled
 
@@ -65,7 +66,18 @@ Effects, `then` and the other primitives that order them, cells, modules and key
 of a claim used as a value, `apply`, `symbol`, a binding that reads itself other than through a
 function, and primitives on texts other than `int.text` and the kernel's own.
 
-A function handed in from outside, or in the answer, is not taken yet: such a call goes to the machine.
+## Functions handed over
+
+A function given as an argument, or in a structure, is compiled when it is first called, and called as
+it is: all the code compiled for one kernel stands on one runtime for each way of holding an integer
+(`runtime-js.ts`), and numbers symbols alike, so values pass between functions compiled apart without
+being changed. Each function is compiled once for code that meets fields and once for code that does not.
+
+- It is compiled as a function used as a value: an argument it may not need is handed over unevaluated.
+- Where it meets fields and what called it does not, the call is compiled again for fields.
+- Where it is not compiled, or a primitive is handed over, the call goes to the machine, which is told
+  why (`what it was handed is not compiled: ...`).
+- Answered as it was, it goes back as the kernel's own function.
 
 ## Not yet
 
@@ -77,7 +89,8 @@ A function handed in from outside, or in the answer, is not taken yet: such a ca
 ## Checked
 
 `npm test`, against the machine and the reference kernel: operations at their edges, the surveyed
-programs, 400 random programs over numbers, 300 over data and 600 functions over fields, as written and specialized. The
+programs, 400 random programs over numbers, 300 over data and 600 functions over fields, as written and specialized,
+and functions handed over (`functions.test.ts`). The
 larger surveyed inputs, and the specialized random programs, are compared with the machine only.
 
 `corpus.test.ts` uses Allegro's corpus, the 145 programs of `m1`, `m2` and `m3`:
@@ -85,17 +98,18 @@ larger surveyed inputs, and the specialized random programs, are compared with t
 - Every program is run with its calls recorded, and each function called is compiled and called again
   with what it was given (the first 20 calls of each). Of 314 functions, 244 are compiled. The other
   70 perform effects or order them, use a claim's outcome as a value, or hold a private key.
-- A call answered by the machine must have a known reason: it refuses, or an argument or the answer
-  holds a function, waits, or carries the outcome of a claim.
+- A call answered by the machine must have a known reason: it refuses, it was handed what is not
+  compiled, the answer holds a function, or an argument waits or carries the outcome of a claim. 14 calls
+  are handed what is not compiled: a primitive (4), or a function that uses one as a value (10).
 - 35 programs that only write lines are compiled whole, and give the lines they state.
 
-The three programs of `m4` are in the standard language, whose engine is not copied. They were run
+The three programs of `m4` are in the standard language, whose engine is not copied. `m4.sh` runs them
 in a copy of Allegro, against both kernels: every answer agreed. Of 148 functions, 71 are compiled, and
-they answer 446 of 838 calls. In all the other 392 an argument holds a function that is read, as a type
-holds its methods.
+compiled code answers all 838 of their calls (446 before functions were handed over).
 
-76 faults were put into the compiler on purpose, 45 of them in what handles fields. Tests were added
-for those that got past at first, and all but five are now caught. Those five change what happens in
+88 faults were put into the compiler on purpose, 45 of them in what handles fields and 12 in what
+handles functions handed over. Tests were added for those that got past at first, and all but five are
+now caught; the 12 were caught at once. Those five change what happens in
 cases that neither the tests nor the corpus were found to reach: which of two scopes is looked in first
 for what was put off (two), a value whose field reads a parameter around it, a structure inside something
 put off, and a name hidden by another of the same name.

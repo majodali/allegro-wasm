@@ -12,7 +12,7 @@ import { programFiles, readPins, readUnder, runProgram } from "../next/corpus/al
 import { ROOT } from "../next/corpus/speed/programs.js";
 import { createKernelOf } from "../next/kernel/create.js";
 import type { Kernel, Value } from "../next/kernel/interface.js";
-import { compile } from "./index.js";
+import { compile, HANDED } from "./index.js";
 import { exported, shown, specialize, STEPS } from "./support.js";
 
 const FILES = programFiles(ROOT);
@@ -29,10 +29,10 @@ function answer(k: Kernel, f: Value, args: readonly Value[]): string {
   return shown(k, k.current(r.value), r.refuted);
 }
 
-/** False where an argument holds a function, carries the outcome of a claim, or waits: such a call is the machine's. */
+/** False where an argument carries the outcome of a claim, or waits: such a call is the machine's. */
 function plain(k: Kernel, x: Value): boolean {
   try {
-    return k.outcomeOf(x) === undefined && !/function|expression|param/.test(shown(k, x, false));
+    return k.outcomeOf(x) === undefined && !/expression|param/.test(shown(k, x, false));
   } catch {
     return false;
   }
@@ -42,7 +42,7 @@ function plain(k: Kernel, x: Value): boolean {
 const CALLS = 20;
 
 for (const variant of ["machine", "reference"] as const) test(`every call the corpus makes is answered as by the ${variant} kernel`, async () => {
-  const [by, reasons, why]: Record<string, number>[] = [{}, {}, {}];
+  const [by, reasons, handed, why]: Record<string, number>[] = [{}, {}, {}, {}];
   let functions = 0;
   for (const file of FILES) {
     const calls: { k: Kernel; f: Value; args: readonly Value[] }[] = [];
@@ -77,12 +77,16 @@ for (const variant of ["machine", "reference"] as const) test(`every call the co
           assert.equal(shown(k, a.value, a.refuted), want, `${file}, a function at line ${k.placeOf(f)?.start.line}, by ${a.by}`);
           count(by, a.by);
           if (a.by !== "machine" || /refuted|function/.test(want) || !args.every((x) => plain(k, x))) continue;
+          if (a.why?.startsWith(HANDED)) {
+            count(handed, a.why.slice(HANDED.length));
+            continue;
+          }
           count(why, `${short(file)}:${k.placeOf(f)?.start.line}: ${a.why}`);
         }
       }
     }
   }
-  console.log(JSON.stringify({ programs: FILES.length, functions, by, "not compiled": reasons, "left to the machine for no reason known": why }, null, 1));
+  console.log(JSON.stringify({ programs: FILES.length, functions, by, "not compiled": reasons, "handed what is not compiled": handed, "left to the machine for no reason known": why }, null, 1));
   assert.deepEqual(why, {});
   assert.ok(by.numbers >= 1_000, `only ${by.numbers} answered by compiled code`);
 });

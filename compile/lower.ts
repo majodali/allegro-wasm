@@ -61,8 +61,11 @@ export const droppedByAll = (field: Sym): boolean => {
   return gives instanceof Struct && gives.entries.length === 0 && gives.fields === undefined;
 };
 
-/** The functions compiled together: the first is the one asked for. `fields`: they may be given values that carry some. */
-export function lower(k: Kernel, root: Fn, fields = false): readonly Func[] {
+/**
+ * The functions compiled together: the first is the one asked for. `fields`: they may be given values that carry
+ * some. `handed`: the first is called as a function handed over, by code that hands what it may not need unevaluated.
+ */
+export function lower(k: Kernel, root: Fn, fields = false, handed = false): readonly Func[] {
   const funcs: Func[] = [];
   /** One function of the kernel may stand in two places, and read other things in each. */
   const made = new Map<Fn, Map<object | undefined, Func>>();
@@ -351,7 +354,7 @@ export function lower(k: Kernel, root: Fn, fields = false): readonly Func[] {
     return b;
   };
 
-  funcOf(root, undefined, "root");
+  funcOf(root, undefined, "root").asValue ||= handed;
   for (let next = pending.shift(); next !== undefined; next = pending.shift()) next();
   // What a function reads of those around it is handed over wherever it is used, and so read there too.
   for (let changed = true; changed; ) {
