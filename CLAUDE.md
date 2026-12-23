@@ -14,7 +14,8 @@ Node 22, after `npm ci`.
 - `npm run typecheck`
 - `npm test`: the whole suite, about 20 s
 - `bash compile/m4.sh [Allegro path or URL]`: the check on the standard language's programs (`m4`), about
-  20 s, and 3 minutes the first time, for records it then keeps in `dist/`. It clones Allegro at the pinned commit (from GitHub if no path is given) and only reads it.
+  20 s, and 3 minutes the first time, for records it then keeps in `dist/`. It clones Allegro at the pinned
+  commit (from GitHub if no path is given) and only reads it.
 - `npm run bench`: timings. Only valid on a quiet computer.
 - `npm run survey`: writes to `survey/made/`, which git ignores
 
@@ -29,29 +30,32 @@ Node 22, after `npm ci`.
 - Step counts are ignored until the system works. A worker thread comes later, for large functions only.
 - So far the user has approved each step, and each commit, before it was made.
 
-## Where it stands (2026-12-20)
+## Where it stands (2026-12-23)
 
-Work is on the branch `main`. Steps 1 to 4 of the plan are done. Values that carry fields and
-functions handed over were added after that, and are done too: 47 of 47 tests pass, and compiled code
-answers all 838 `m4` calls, as both kernels do.
+Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
+1 to 4 of the plan are done. Values that carry fields, functions handed over, and `symbol`, `apply` and
+`text.starts` were added after that, and are done too: 50 of 50 tests pass, and compiled code answers all
+838 calls of the `m4` functions it compiles, as both kernels do.
 
 **Proposed next, not yet agreed:**
 
-1. `symbol`, `apply` and `text.starts`. They keep 67 of the 77 `m4` functions that are not compiled on
-   the machine. The other ten need a primitive, a key or a cell as a value (6) or `float.text` (4).
+1. The other primitives on texts: `text.until`, `text.byte`, `text.span`, `text.int` and `float.text`. The
+   reason given for a function is only the first one met: 67 of the 77 `m4` functions not compiled got past
+   `symbol`, `apply` and `text.starts`, and came to `text.until`. A trial with all five, not kept, compiled
+   126 of the 148 and answered about 1,500 calls, every one as both kernels do. Then 14 were too large, 6
+   handled a primitive, a key or a cell as a value, and 2 called a module.
 2. A primitive handed over as a value, and a function made in compiled code given back in an answer.
    Both go to the machine now.
-3. Later: a step budget, deep recursion, and the Wasm decision (step 5 of the plan).
+3. The machine calling compiled code: only a host does now, so no program gets faster yet. It needs a step
+   budget.
+4. Later: deep recursion, and the Wasm decision (step 5 of the plan).
 
 **Open:**
 
-- **Speed has not been measured since step 3.** The computer was busy. Since then functions that read those
-  around them, fields, and one runtime shared by all code compiled for a kernel were added. The last
-  could change speed, as compiled code now reaches its helpers through another function's scope. Compare
-  `npm run bench` at `16ccc1a`, `a18b708` and now. Programs with fields or functions handed over have no
-  timing at all. Figures from another computer do not compare with those in `compile/README.md`.
-- About 10 of the 600 specialized random programs over fields are refused with "it reads a parameter of a
-  function that is not in it". That is safe, as the machine answers, but the cause is not known.
+- Programs with fields or functions handed over have no timing. Otherwise speed has not changed since
+  step 3 (`compile/README.md`). Figures from two computers do not compare.
+- A few specialized random programs over fields, and one over data, are refused with "it reads a parameter
+  of a function that is not in it". That is safe, as the machine answers, but the cause is not known.
 - `specialize` may lose a refutation, in Allegro too (`survey/refusal.ts`).
 
 ## Worth knowing
@@ -62,4 +66,4 @@ answers all 838 `m4` calls, as both kernels do.
   caught. Give each run a time limit, as a fault may make compiled code run for ever. The runner was a
   throwaway script and is not kept.
 - Do not print a corpus argument in full: some are endless streams.
-- In Allegretto, a lambda cannot have an indented body, and `use` and `none` cannot be names.
+- In Allegretto, a lambda cannot have an indented body, and `use`, `none` and `is` cannot be names.

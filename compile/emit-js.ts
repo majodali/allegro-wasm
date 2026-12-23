@@ -18,6 +18,8 @@ function prim(name: string, [a, b, c]: readonly string[], mode: Mode): string {
   if (name === "length") return mode === "numbers" ? `(${a}.length * 8)` : `BigInt(${a}.length * 8)`;
   if (name === "slice") return `slice(${a}, ${b}, ${c})`;
   if (name === "join") return `(${a} + ${b})`;
+  if (name === "symbol") return `symbolOf(${a})`;
+  if (name === "text.starts") return `starts(${a}, ${b}, ${c})`;
   if (name === "int.text") return `String(${a})`;
   if (op === "lt" || op === "gt" || op === "le" || op === "ge" || op === "eq") return `(${a} ${JS[op]} ${b})`;
   if (name === "int.float") return mode === "numbers" ? a : `Number(${a})`;
@@ -202,6 +204,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       case "after": return `(${expr(n.args[0], "any", held)}, ${expr(n.args[1], want, held)})`;
       case "call": return to(`f${n.callee.id}(${n.args.map((a, i) => handed(n.callee, i, a, held)).join(", ")})`, n.callee.result);
       case "apply": return to(`code(${bare(n.args[0], held)}, ${n.args.length - 1})(${n.args.slice(1).map((a) => put(a, held)).join(", ")})`, "any");
+      case "spread": return to(`spread(${bare(n.args[0], held)}, ${bare(n.args[1], held)})`, "any");
       case "let": return expr(n.body, want, held);
       case "refuse": return "R()";
     }

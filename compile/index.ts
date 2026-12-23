@@ -77,12 +77,14 @@ const worldOf = (k: Kernel): World => {
   return w;
 };
 const runtimeOf = (w: World, mode: Mode): Runtime => {
-  const kindName = (name: string): V => (w.k.symbolData(name) as unknown as Quoted).inner;
-  const kinds = { bits: kindName("bits"), symbol: kindName("symbol"), structure: kindName("structure"), function: kindName("function") };
+  const named = (name: string): V => (w.k.symbolData(name) as unknown as Quoted).inner;
+  const kinds = { bits: named("bits"), symbol: named("symbol"), structure: named("structure"), function: named("function") };
+  // Bytes that are no UTF-8 are read as the kernel reads them.
+  const symbolNamed = (bytes: string): V => named(new TextDecoder().decode(Uint8Array.from(bytes, (c) => c.charCodeAt(0))));
   const spelling = (s: Sym): string => bytesText(new TextEncoder().encode(s.fqn));
   const property = (s: Sym): string => `$${w.symbols.number(s)}`;
   const properties = { has: (s: Sym) => w.symbols.has(s), get: property };
-  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling }));
+  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed }));
 };
 
 /** The compiled functions in one way of holding an integer, on the runtime of their kernel. */

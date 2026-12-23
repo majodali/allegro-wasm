@@ -92,7 +92,7 @@ export function givesOf(n: Node, f: Func, bound: (b: Binding) => Gives = (b) => 
 export function carriesOf(n: Node, f: Func): boolean {
   if (!f.fields) return false;
   switch (n.op) {
-    case "write": case "carried": case "get": case "apply": return true;
+    case "write": case "carried": case "get": case "apply": case "spread": return true;
     case "param": return f.carries.has(n.index);
     case "bound": return n.binding.carries;
     case "call": return n.callee.resultCarries;
@@ -158,7 +158,8 @@ function demands(funcs: readonly Func[]): Map<Func, Set<Use>[]> {
     if (n.op === "if" || n.op === "claim") ask(n.args[0], "bool", f);
     if (n.op === "key") ask(n.args[1], "int", f);
     // What is looked into may be of any kind, though where it is a number it is used as one.
-    if (/^(get|count|kind|key|put|spelling|apply|carried)$/.test(n.op)) ask(partsOf(n)[0], "any", f);
+    if (/^(get|count|kind|key|put|spelling|apply|spread|carried)$/.test(n.op)) ask(partsOf(n)[0], "any", f);
+    if (n.op === "spread") ask(n.args[1], "any", f);
     // Two values of any kinds may be compared: that tells nothing of either.
     if (n.op === "call") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.callee) as Set<Use>[])[i]]));
     if (n.op === "function") n.args.forEach((a, i) => handed.push([a, f, (of.get(n.func) as Set<Use>[])[n.func.arity + i]]));

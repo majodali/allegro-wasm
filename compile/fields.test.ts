@@ -234,7 +234,7 @@ test("programs over fields made at random answer as on both kernels, compiled as
       () => `carried(${e()}, \`type, ${e()})`, () => `carried(${e()}, \`error, ${e()})`,
       () => `(${e()} + ${e()})`, () => `(${e()} ++ ${e()})`, () => `(${e()} == ${e()})`, () => `(if ${e()} == ${e()} then ${e()} else ${e()})`,
       () => `[${e()}, ${e()}][0]`, () => `{x: ${e()}}.x`, () => `[${e()}, ${e()}]`, () => `put([${e()}], [], ${e()})`,
-      () => `kind(${e()})`, () => `h(${e()}, ${e()})`, () => `((z) => ${expr(deep - 1, [...names, "z"])})(${e()})`, e,
+      () => `kind(${e()})`, () => `h(${e()}, ${e()})`, () => `apply((p, q) => h(p, q), [${e()}, ${e()}])`, () => `apply((z) => ${expr(deep - 1, [...names, "z"])}, put([], [], ${e()}))`, () => `symbol(${e()})`, () => `text.starts(${e()}, ${e()}, ${e()})`, () => `((z) => ${expr(deep - 1, [...names, "z"])})(${e()})`, e,
     ])();
   };
   const by: Record<string, number> = {};

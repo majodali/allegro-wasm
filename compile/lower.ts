@@ -318,7 +318,13 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
       }
       if (op === "same" || op === "get" || op === "key") return { op, args: [part(v.args[0]), part(v.args[1])] };
       if (op === "count" || op === "kind" || op === "spelling") return { op, args: [part(v.args[0])] };
-      if (op === "length" || op === "slice" || op === "join") return { op: "prim", name: op, args: v.args.map(part) };
+      if (op === "apply") {
+        // With its list written out, it is the call that has the entries as its arguments.
+        const list = value(v.args[1]);
+        if (list instanceof Struct) return contentOf(new Expr(v.args[0], list.entries.filter(([key]) => key === null).map(([, e]) => e)), env, f);
+        return { op: "spread", args: [part(v.args[0]), part(v.args[1])] };
+      }
+      if (op === "length" || op === "slice" || op === "join" || op === "symbol") return { op: "prim", name: op, args: v.args.map(part) };
       if (op === "also") {
         const first = value(v.args[0]);
         const claims = first instanceof Expr && value(first.fn) instanceof KernelPrim && (value(first.fn) as KernelPrim).name === "claim" && first.args.length === 1;

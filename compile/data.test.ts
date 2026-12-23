@@ -147,6 +147,32 @@ test("entries are put in, and keys read, as the kernel does", () => {
   assert.equal(shown(s.k, answer.value, answer.refuted), shown(s.k, value(s.k, 300_000n), false));
 });
 
+test("a symbol is made from a text, and a text looked for at a place, as the kernel does", () => {
+  const text = [
+    "export named(t) => symbol(t)",
+    "export read(t) => get({ab: 1, a: 2}, symbol(t))",
+    "export is_ab(t) => symbol(t ++ \"b\") == `ab",
+    "export there_and_back(t) => spelling(symbol(t))",
+    "export part(t, n) => spelling(symbol(bits.slice(t, 0, n)))",
+    "export put_in(t) =>\n  s = put({ab: 1}, symbol(t), 2)\n  [s, count(s), get(s, symbol(t)), key(s, 0)]",
+    "export unread(t) => count([symbol(t)])",
+    "export starts(t, at, u) => text.starts(t, at, u)",
+    "export chosen(t, at) => if text.starts(t, at, \"b\") then \"yes\" else \"no\"",
+    "",
+  ].join("\n");
+  // The last begin with a mark that UTF-8 leaves out; one of them is nothing else.
+  const texts: Host[] = ["ab", "a", "é", "", "12345678", 7n, true, { symbol: "ab" }, [], "\ufeffab", "\ufeff"];
+  for (const name of ["named", "read", "is_ab", "there_and_back", "put_in", "unread"]) both(text, name, texts.map((t) => [t]));
+  // Half of a letter is no UTF-8.
+  both(text, "part", [["é", 8n], ["é", 16n], ["aé", 16n], ["ab", 4n]]);
+  const places = [0n, 1n, 2n, 3n, 4n, 8n, -1n, 2n ** 60n];
+  both(text, "starts", places.flatMap((at) => ["", "b", "bc", "abc", "abcd", "x"].map((u) => ["abc", at, u])));
+  both(text, "starts", [["é!", 2n, "!"], ["é!", 1n, "!"], ["", 0n, ""], ["", 0n, "a"], ["", 1n, ""], ["ABCDEFGH", 0n, 4702394921427289928n], [7n, 7n, "\u0007"], [true, 0n, ""], ["a", "a", "a"], ["a", 0n, [1n]]]);
+  both(text, "chosen", places.map((at) => ["abc", at]));
+  const s = subject(text);
+  for (const [name, args] of [["named", ["new"]], ["read", ["ab"]], ["put_in", ["zz"]], ["starts", ["abc", 1n, "b"]], ["starts", ["abc", 3n, ""]]] as const) assert.equal(s.same(name, s.compiled(name), args), "numbers", name);
+});
+
 test("a thing put off in a loop reads the turn it was written in", () => {
   const text = "slow(n) => if n == 0 then 1 else slow(n - 1)\ncollect(n, l) =>\n  sq = n * slow(n)\n  if n == 0 then l else collect(n - 1, {head: sq + n, tail: l})\nexport f(n) => collect(n, {end: n})\nkeep(n, a, b) => if n == 0 then a else keep(n - 1, b, slow(n) + n)\nexport g(n) => keep(n, 0, 0)\n";
   both(text, "f", [[0n], [1n], [6n]]);
@@ -278,13 +304,13 @@ function program(below: (n: number) => number): string {
       case "int": return pick([
         () => `(${e("int")} ${pick(["+", "-", "*", "/", "%"])} ${e("int")})`, () => `(${e("int")} ${pick(["+", "-"])} ${e("int")})`, () => `count([${any()}, ${any()}])`, () => `bits.length(${e("text")})`,
         () => `get(${e("rec")}, \`n)`, () => `sum(${e("list")}, ${e("int")})`, () => `get([${e("int")}, ${e("int")}], ${pick(["0", "1", "1", e("int")])})`,
-        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`, () => `((y) => ${inside()})(${e("int")})`, () => `count(put([${any()}], [], ${any()}))`, () => `get(put([${e("int")}], [], ${e("int")}), 1)`,
+        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`, () => `((y) => ${inside()})(${e("int")})`, () => `count(put([${any()}], [], ${any()}))`, () => `apply((y) => ${inside()}, ${pick([`[${e("int")}]`, `put([], [], ${e("int")})`])})`, () => `apply(get(${e("rec")}, \`op), ${pick([`[${e("int")}]`, `put([], [], ${e("int")})`])})`, () => `get(put([${e("int")}], [], ${e("int")}), 1)`,
       ])();
       case "text": return pick([() => `(${e("text")} ++ ${e("text")})`, () => `int.text(${e("int")})`, () => `get(${e("rec")}, \`t)`, () => `bits.slice(${e("text")}, 0, ${pick(["0", "8", "8", "16"])})`, () => `spell(${e("list")})`, () => `spelling(${e("sym")})`])();
       case "bool": return pick([
-        () => `(${e("int")} ${pick(["==", "<", ">", "!="])} ${e("int")})`, () => `(${e("text")} == ${e("text")})`, () => `(${e("sym")} == ${e("sym")})`, () => `(get(${e("list")}, \`kind) == \`nil)`, () => `(${e("bool")} && ${e("bool")})`, () => `(${e("text")} == ${e("int")})`, () => `is_failure(${any()})`,
+        () => `(${e("int")} ${pick(["==", "<", ">", "!="])} ${e("int")})`, () => `(${e("text")} == ${e("text")})`, () => `(${e("sym")} == ${e("sym")})`, () => `(get(${e("list")}, \`kind) == \`nil)`, () => `(${e("bool")} && ${e("bool")})`, () => `(${e("text")} == ${e("int")})`, () => `is_failure(${any()})`, () => `text.starts(${e("text")}, ${pick(["0", "1", e("int")])}, ${e("text")})`,
       ])();
-      case "sym": return pick([() => `get(${e("rec")}, \`s)`, () => `kind(${any()})`, () => `key(${e("rec")}, ${pick(["0", "1", "2", e("int")])})`, () => pick(ATOMS.sym)])();
+      case "sym": return pick([() => `get(${e("rec")}, \`s)`, () => `kind(${any()})`, () => `key(${e("rec")}, ${pick(["0", "1", "2", e("int")])})`, () => pick(ATOMS.sym), () => `symbol(${e("text")})`])();
       case "list": return pick([() => `cons(${e("int")}, ${e("list")})`, () => `map(${e("list")}, ${pick(["inc", "(y) => y * 2", `(y) => ${inside()}`, `(y) => ${inside()}`])})`, () => `get(${e("list")}, \`tail)`, () => `build(${below(6)})`])();
       case "rec": return below(3) === 0 ? `put(${e("rec")}, ${pick(["`n", "`more"])}, ${e("int")})` : `{n: ${e("int")}, t: ${e("text")}, s: ${e("sym")}, op: ${pick(["inc", "(y) => y - 3", "(y) => size({n: y, t: \"q\"}, y)", `(y) => ${inside()}`])}}`;
     }

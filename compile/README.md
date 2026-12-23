@@ -37,6 +37,9 @@ else c.reason;                       // why it stays on the machine
 - A function made by a call before holds what that call was given. What of that is still put off is read
   in the scope it was written in, and worked out at most once.
 
+- `apply` with its list written out is the call it stands for. With a list worked out at a run, the entries
+  with no key are handed over as they are, evaluated or not.
+
 ## Values that carry fields
 
 - Where its kind is open, a value that carries fields is held as a `Carrying`: the value, and what it
@@ -63,8 +66,8 @@ else c.reason;                       // why it stays on the machine
 ## Not compiled
 
 Effects, `then` and the other primitives that order them, cells, modules and keys, fields with another rule, the outcome
-of a claim used as a value, `apply`, `symbol`, a binding that reads itself other than through a
-function, and primitives on texts other than `int.text` and the kernel's own. Nor a function nested too deep for the
+of a claim used as a value, a binding that reads itself other than through a
+function, and primitives on texts other than `int.text`, `text.starts` and the kernel's own. Nor a function nested too deep for the
 compiler, which goes through it on the host's stack: a sum of 1,500 terms written out is.
 
 ## Functions handed over
@@ -106,7 +109,8 @@ larger surveyed inputs, and the specialized random programs, are compared with t
 
 The three programs of `m4` are in the standard language, whose engine is not copied. `m4.sh` runs them
 in a copy of Allegro, each in a process of its own, against both kernels: every answer agreed. Of 148 functions, 71 are compiled, and
-compiled code answers all 838 of their calls (446 before functions were handed over).
+compiled code answers all 838 of their calls (446 before functions were handed over). `symbol`, `apply`
+and `text.starts` moved none of the other 77: 67 of them came to `text.until` next.
 
 88 faults were put into the compiler on purpose, 45 of them in what handles fields and 12 in what
 handles functions handed over. Tests were added for those that got past at first, and all but five are
@@ -114,6 +118,9 @@ now caught; the 12 were caught at once. Those five change what happens in
 cases that neither the tests nor the corpus were found to reach: which of two scopes is looked in first
 for what was put off (two), a value whose field reads a parameter around it, a structure inside something
 put off, and a name hidden by another of the same name.
+
+17 more were put into what handles `symbol`, `apply` and `text.starts`. Five got past at first; tests were
+added, and all are caught.
 
 ## Measured
 
@@ -132,3 +139,9 @@ has changed since: 16 values are now kept as constants.
 
 These are times once the host has settled, and leave out compiling. Compiling the parser took
 about 5 ms as written; specializing and compiling it took about 135 ms.
+
+Again on 2026-12-22, on another computer (a cloud one, its machine kernel about 1.5 times slower), at
+`16ccc1a`, `a18b708` and `062dba0`: functions that read those around them, fields and the shared runtime
+cost nothing that shows. The loop stayed about 3,000x, and the parser, in four rounds of 400 calls at each,
+took 7.3, 7.4 and 7.8 ms, less than one round differs from the next. `symbol`, `apply` and `text.starts`
+came after this.

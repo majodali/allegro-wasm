@@ -9,7 +9,7 @@
 
 export type Mode = "numbers" | "bigint";
 
-const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling } = HOST;
+const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed } = HOST;
 function X() { throw INEXACT; }
 function R() { throw REFUSE; }
 
@@ -69,6 +69,13 @@ function added(o, k, v) {
   s[p] = v;
   return s;
 }
+// A call with the entries of a list as its arguments, evaluated or not. An entry with a key is none.
+function spread(f, l) {
+  if (!(l instanceof Structure)) R();
+  const args = l instanceof List ? l.items.slice(0, l.length) : [];
+  return code(f, args.length)(...args);
+}
+function symbolOf(t) { return t.length === 0 ? R() : symbolNamed(t); }
 function spelled(x) { return x instanceof Sym ? spelling(x) : R(); }
 function kind(x) {
   return x instanceof Sym ? kinds.symbol : x instanceof Structure ? kinds.structure : x instanceof Code ? kinds.function : kinds.bits;
@@ -115,6 +122,10 @@ function sameSymbol(x, s) { return x === s || (x instanceof Sym ? false : R()); 
 function slice(t, from, n) {
   const [a, l] = [Number(from), Number(n)];
   return a < 0 || l < 0 || a % 8 !== 0 || l % 8 !== 0 || a + l > t.length * 8 ? R() : t.substring(a / 8, (a + l) / 8);
+}
+function starts(t, from, part) {
+  const at = Number(from);
+  return at < 0 || at > t.length ? R() : t.startsWith(part, at);
 }
 
 // What can be told without evaluating anything, and undefined where it cannot: an entry or an argument

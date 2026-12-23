@@ -45,6 +45,8 @@ export type Node =
   | { readonly op: "call"; readonly callee: Func; readonly args: readonly Node[] }
   /** A call of a function worked out at a run: the first is the function. */
   | { readonly op: "apply"; readonly args: readonly Node[] }
+  /** A call of the first with a list worked out at a run, the second: its entries with no key are the arguments. */
+  | { readonly op: "spread"; readonly args: readonly [Node, Node] }
   | { readonly op: "let"; readonly body: Node }
   /** What is refuted whatever it is given. */
   | { readonly op: "refuse" };
@@ -109,8 +111,11 @@ export const PRIMITIVES: Readonly<Record<string, readonly [takes: readonly Kind[
   "int.float": [["int"], "float"],
   "float.int": [["float"], "int"],
   "int.text": [["int"], "text"],
+  "text.starts": [["text", "int", "text"], "bool"],
   // The kernel's own over bits.
   length: [["text"], "int"],
   slice: [["text", "int", "int"], "text"],
   join: [["text", "text"], "text"],
+  /** The symbol a text spells. */
+  symbol: [["text"], "any"],
 };
