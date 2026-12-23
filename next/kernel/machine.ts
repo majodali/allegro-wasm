@@ -201,7 +201,29 @@ const merge = (inner: Marks | undefined, outer: Marks | undefined): Marks | unde
   inner === undefined ? outer : outer === undefined ? inner : { owner: inner.owner ?? outer.owner, site: inner.site ?? outer.site, group: inner.group ?? outer.group, at: inner.at ?? outer.at };
 
 /** Creates a machine. It does nothing until it is called. */
-export const createMachine: CreateKernel = () => {
+export const createMachine: CreateKernel = () => machineWith(undefined);
+
+/**
+ * What may answer a call of a composed function in place of the machine (compile/enter.ts). It gives the answer;
+ * or an argument it needs that is not worked out, and it is asked again when that is; or nothing, and the machine
+ * evaluates the call. `written` is the function as written, `turn` how often it has been asked for this call.
+ */
+export type Enter = (fn: Fn, written: Fn, given: readonly V[], turn: number) => V | Needed | undefined;
+/** What the machine lends it. `structure` makes a structure the machine takes as one it evaluated. */
+export interface Lent {
+  structure(entries: Struct["entries"]): Struct;
+  /** The function as written that one was made from. */
+  writtenOf(fn: Fn): Fn;
+}
+export type Entering = (k: Kernel, lent: Lent) => Enter;
+export class Needed {
+  /** `givenUp` is called where the machine does not work it out, and evaluates the call. */
+  constructor(readonly value: Lazy, readonly givenUp: () => void) {}
+}
+/** Thrown where an argument worked out for an `Enter` came to an effect: only the machine's own order may perform it. */
+class NotAhead {}
+
+export const machineWith = (entering: Entering | undefined): Kernel => {
   const core = createCore();
   const {
     symbols, kernelPrims, settled, built, moduleIds, moduleDeclares, modulesById, pureByHash, keys,
@@ -217,7 +239,12 @@ export const createMachine: CreateKernel = () => {
   } = core;
   /** The instances of each module: one for each distinct set of arguments. */
   const instancesOf = new WeakMap<Fn, { args: readonly V[]; value: Lazy }[]>();
-  const VARIANT = "machine-k18";
+  const VARIANT = entering === undefined ? "machine-k18" : "machine-k18-compiled";
+  let enter: Enter | undefined;
+  /** How many attempts are open around what is evaluated now: their budget is the program's to see, so the machine evaluates alone. */
+  let attempts = 0;
+  /** Above 0 while an argument is worked out for an `Enter`: then no effect is performed. */
+  let withoutEffects = 0;
   /**
    * The tasks `advance` is to take up, in order. A task is put here when what it waits for
    * arrives, so answers are acted on in the order they arrive.
@@ -820,13 +847,17 @@ export const createMachine: CreateKernel = () => {
     if (c.cap !== undefined) {
       f.saved = budget;
       f.cap = budget = Math.min(budget, spent + c.cap);
+      attempts++;
     }
     return f;
   };
   const popBinds = (f: Frame): void => {
     if (f.collector !== undefined) collectors.pop();
     if (f.group !== undefined) groups.pop();
-    if (f.capped) budget = f.saved;
+    if (f.capped) {
+      budget = f.saved;
+      attempts--;
+    }
     if (f.ctl !== undefined) release(f);
   };
   /** Moves the frames from a place up into a task that waits. */
@@ -841,6 +872,7 @@ export const createMachine: CreateKernel = () => {
       if (f.capped) {
         f.remaining = f.cap - spent;
         budget = f.saved;
+        attempts--;
       }
     }
     collectors.length -= nCollectors;
@@ -1104,6 +1136,7 @@ export const createMachine: CreateKernel = () => {
       if (f.capped) {
         f.saved = budget;
         f.cap = budget = Math.min(budget, spent + f.remaining);
+        attempts++;
       }
       if (f.ctl?.lazy !== undefined) taskOf.delete(f.ctl.lazy);
     }
@@ -1956,7 +1989,8 @@ export const createMachine: CreateKernel = () => {
         // is the parent of the caller's own call: a chain of calls does not keep a chain of scopes.
         const home = scope.call === undefined ? scope : scope.call.parent;
         const inner = new ScopeV(home, env);
-        return ended(bounce(() => evaluate(fn.body, inner)), inner);
+        const opened = (): Step => ended(bounce(() => evaluate(fn.body, inner)), inner);
+        return enter === undefined || telling || attempts > 0 || pauseAt !== Infinity ? opened() : entered(enter, fn, given, scope, opened);
       }
       if (leftAsCall) return programs !== undefined && programs.within === 0 ? specializedFor(programs, fn, given, scope, v.fn, v) : new Expr(fn, given);
       const opening = ended(new Call(openingGen(fn, () => evaluate(substitute(fn.body, env, new Map()), scope), given), undefined));
@@ -2007,6 +2041,7 @@ export const createMachine: CreateKernel = () => {
       let what = restOfPrimitive.get(d);
       if (what === undefined) restOfPrimitive.set(d, (what = d.purity === "pure" ? { kind: "primitive", hash: d.hash, name: d.name } : { kind: "capability", capability: d.capability, part: d.part }));
       rest(what);
+      if (d.purity === "effectful" && withoutEffects > 0) throw new NotAhead();
       if (d.purity === "effectful" && observed()) tell(v, { kind: "effect", capability: d.capability, operation: d.part });
       const before = running;
       running = d.purity === "effectful" ? what : undefined;
@@ -2021,6 +2056,45 @@ export const createMachine: CreateKernel = () => {
       }
       return r instanceof CellV ? r : fielded(fn, args, asData(r, "what a primitive returned"), scope);
     });
+  };
+
+  /** A call that something else may answer. `machine` evaluates it here. */
+  const entered = (enter: Enter, fn: Fn, given: readonly V[], scope: ScopeV, machine: () => Step): Step => {
+    const r = enter(fn, writtenOf(fn), given, 0);
+    if (r === undefined) return machine();
+    if (!(r instanceof Needed)) return evaluate(r, scope);
+    const ctl: Ctl = {};
+    return framed(enteredGen(enter, fn, given, scope, machine, r, ctl), ctl);
+  };
+  /**
+   * What is needed is worked out here, and only where that performs nothing and waits for nothing. Else the
+   * machine evaluates the call: it starts what a primitive takes together, and orders what is performed.
+   */
+  const enteredGen = function* (enter: Enter, fn: Fn, given: readonly V[], scope: ScopeV, machine: () => Step, first: Needed, ctl: Ctl): Gen {
+    const waits = new Refuted("it would wait", undefined);
+    let r: V | Needed | undefined = first;
+    for (let turn = 1; r instanceof Needed; turn++) {
+      const { value: needed, givenUp }: Needed = r;
+      withoutEffects++;
+      ctl.onSuspend = () => waits;
+      try {
+        const s = evaluate(needed, scope);
+        if (s instanceof Call) yield s;
+      } catch (e) {
+        if (!(e instanceof NotAhead || (e instanceof Signal && e.value === waits))) throw e;
+        givenUp();
+        return machine();
+      } finally {
+        withoutEffects--;
+        ctl.onSuspend = undefined;
+      }
+      if (!needed.done || needed.value instanceof Refuted) {
+        givenUp();
+        return machine();
+      }
+      r = enter(fn, writtenOf(fn), given, turn);
+    }
+    return r === undefined ? machine() : evaluate(r, scope);
   };
 
   /**
@@ -4572,6 +4646,7 @@ export const createMachine: CreateKernel = () => {
     deepest = 0;
     specializing = { calls: 0, steps: 0, instances: 0, parts: 0, written: 0 };
     budget = limits?.steps ?? Infinity;
+    attempts = withoutEffects = 0;
     const was = evaluating;
     evaluating = true;
     try {
@@ -4878,5 +4953,13 @@ export const createMachine: CreateKernel = () => {
       return now === v ? value : out(now);
     },
   };
+  enter = entering?.(kernel, {
+    writtenOf,
+    structure: (entries) => {
+      const s = new Struct(entries);
+      built.add(s);
+      return s;
+    },
+  });
   return kernel;
 };

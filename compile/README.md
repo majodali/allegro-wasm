@@ -17,6 +17,7 @@ else c.reason;                       // why it stays on the machine
 | `emit-js.ts` | from that form to JavaScript |
 | `runtime-js.ts` | what the JavaScript stands on, and how values are held |
 | `index.ts` | compiles and calls |
+| `enter.ts` | the kernel variant `compiled`: the machine, with compiled code answering the calls it can (`MACHINE.md`) |
 
 ## How a call is answered
 
@@ -87,7 +88,7 @@ being changed. Each function is compiled once for code that meets fields and onc
 
 - **No budget.** Compiled code counts no steps. A function that does not end runs on. So may one
   the machine refuses: where one part refuses and another does not end, the order may differ.
-- **Not called by the machine.** A host calls what is compiled; a program does not yet reach it.
+- **Claims are not counted.** On the variant `compiled`, a claim compiled code decides is missing from the result.
 - **No observer** is told of the claims compiled code decides, and the answer does not record them.
 
 ## Checked
@@ -127,6 +128,11 @@ put off, and a name hidden by another of the same name.
 added, and all are caught. Of 21 in what handles the other primitives on texts, one got past and was then
 caught, and one changes no answer.
 
+The machine calling compiled code (`enter.test.ts`): every corpus program and the three of `m4` do what they
+state on the variant `compiled`, and so does each function, written by hand or at random, that the other tests
+compare. Of 29 faults put into the hand-over, 23 are caught. The other six change no answer that was found: five
+only cost time, and one leaves a name to be looked up later.
+
 ## Measured
 
 `npm run bench`, 2026-12-20, Node 22, with nothing beside it: the second of two runs, which agree
@@ -150,3 +156,17 @@ Again on 2026-12-22, on another computer (a cloud one, its machine kernel about 
 cost nothing that shows. The loop stayed about 3,000x, and the parser, in four rounds of 400 calls at each,
 took 7.3, 7.4 and 7.8 ms, less than one round differs from the next. With `symbol`, `apply`
 and the primitives on texts added, the parser took the same time as at `062dba0`.
+
+Whole programs through the launcher, from making the kernel to the last line, compiling included. `npm run bench`
+on the same cloud computer, 2026-12-23, the second of two runs:
+
+| Program | Machine | Machine calling compiled code |
+|---|---|---|
+| loop, 100,000 turns | 883 ms | 4.5 ms |
+| parser, 64 terms | 1,085 ms | 52 ms |
+| typed halving, 8,192 | 739 ms | 35 ms |
+| typed squares, 2,048 | 193 ms | 222 ms |
+| four short lines | 5.7 ms | 4.2 ms (3.8 and 4.2 ms the first time) |
+| 3,000 functions made and handed over | 71 ms | 86 ms |
+
+Squares is too deep for the host's stack, so compiled code answers only small parts of it.

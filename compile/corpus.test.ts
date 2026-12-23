@@ -12,6 +12,7 @@ import { programFiles, readPins, readUnder, runProgram } from "../next/corpus/al
 import { ROOT } from "../next/corpus/speed/programs.js";
 import { createKernelOf } from "../next/kernel/create.js";
 import type { Kernel, Value } from "../next/kernel/interface.js";
+import { enteredBy } from "./enter.js";
 import { compile, HANDED } from "./index.js";
 import { exported, shown, specialize, STEPS } from "./support.js";
 
@@ -92,6 +93,30 @@ for (const variant of ["machine", "reference"] as const) test(`every call the co
   console.log(JSON.stringify({ programs: FILES.length, functions, by, "not compiled": reasons, "handed what is not compiled": handed, "left to the machine for no reason known": why }, null, 1));
   assert.deepEqual(why, {});
   assert.ok(by.numbers >= LEAST, `only ${by.numbers} answered by compiled code`);
+});
+
+test("every program of the corpus does what it states, run by the compiled kernel", async () => {
+  const [not, left]: Record<string, number>[] = [{}, {}];
+  let [asked, answered] = [0, 0];
+  for (const file of FILES) {
+    const kernels: Kernel[] = [];
+    const run = await runProgram(text(file), file, readUnder(ROOT), () => {
+      const k = createKernelOf("compiled");
+      kernels.push(k);
+      return k;
+    });
+    assert.deepEqual(run.problems, [], file);
+    for (const k of kernels) {
+      const e = enteredBy(k)!;
+      asked += e.asked;
+      answered += e.answered;
+      for (const [why, n] of Object.entries(e.not)) not[why] = (not[why] ?? 0) + n;
+      for (const [why, n] of Object.entries(e.left)) left[why] = (left[why] ?? 0) + n;
+    }
+  }
+  console.log(JSON.stringify({ programs: FILES.length, asked, answered, "not compiled": not, "left to the machine": left }, null, 1));
+  // These programs call each function once or twice, and most of them write.
+  if (ONLY === undefined) assert.ok(answered >= 120, `only ${answered} answered by compiled code`);
 });
 
 /** A program that only writes lines, as one that gives them: each statement at its top is bound, and `f` gives them all. */

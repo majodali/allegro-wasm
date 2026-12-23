@@ -4,10 +4,14 @@
 // exactly, again on BigInt; and where it refuses, or the host's stack runs out, on the
 // machine, whose answer then stands. Running it again is right because it is pure.
 //
+// `compile` is for a host, `entry` for the machine (enter.ts). A host is answered with every entry of a
+// structure worked out. The machine is not: an entry nothing has read may never end, or be refuted.
+//
 // Not yet: compiled code counts no steps, so no budget ends it, and it tells no observer of
-// the claims it decides. A structure is answered with its entries worked out.
+// the claims it decides, nor counts them.
 
 import type { Kernel, Limits, Value } from "../next/kernel/interface.js";
+import type { Lent } from "../next/kernel/machine.js";
 import { Bits, CellV, Fn, KernelPrim, Lazy, NameRef, Prim, Quoted, Struct, Sym, type V } from "../next/kernel/values.js";
 import { emitJs, Symbols } from "./emit-js.js";
 import { Unsupported, type Func, type Kind } from "./ir.js";
@@ -68,12 +72,17 @@ interface World {
   readonly k: Kernel;
   readonly symbols: Symbols;
   readonly runtimes: Partial<Record<Mode, Runtime>>;
+  /** Where the machine calls compiled code: what it lends, and how many functions handed over were compiled of each as written. */
+  lent?: Lent;
+  readonly instances: WeakMap<Fn, number>;
   readonly handed: Record<"plain" | "fields", WeakMap<Fn, Partial<Record<Mode, CodeValue>>>>;
 }
+/** A function made in a body is another one at each call of that body. The machine has so many of them compiled. */
+export const INSTANCES = 4;
 const worlds = new WeakMap<Kernel, World>();
 const worldOf = (k: Kernel): World => {
   let w = worlds.get(k);
-  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), runtimes: {}, handed: { plain: new WeakMap(), fields: new WeakMap() } }));
+  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), runtimes: {}, instances: new WeakMap(), handed: { plain: new WeakMap(), fields: new WeakMap() } }));
   return w;
 };
 const runtimeOf = (w: World, mode: Mode): Runtime => {
@@ -124,6 +133,14 @@ function handedOver(fn: Fn, made: Made): CodeValue {
   return c;
 }
 function compiledFor(fn: Fn, made: Made): (...args: unknown[]) => unknown {
+  const { lent, instances } = made.world;
+  if (lent !== undefined) {
+    const written = lent.writtenOf(fn);
+    const n = instances.get(written) ?? 0;
+    // One function is compiled for each way of holding an integer, and for fields.
+    if (n >= 4 * INSTANCES) return () => { throw new NotHanded("it is made anew at each call"); };
+    instances.set(written, n + 1);
+  }
   let funcs: readonly Func[];
   try {
     funcs = lower(made.world.k, fn, made.fields, true);
@@ -156,28 +173,52 @@ const settled = (v: V): V | undefined => {
       const to = v.done || x instanceof Bits || x instanceof Quoted ? x : x instanceof NameRef ? boundTo(x.sym, x.scope) : x instanceof Sym ? boundTo(x, v.scope) : undefined;
       if (to === undefined) return undefined;
       v = to;
+    } else if (v instanceof NameRef) {
+      const to = boundTo(v.sym, v.scope);
+      if (to === undefined) return undefined;
+      v = to;
     } else if (v instanceof CellV && v.filled) v = v.value as V;
     else return v;
   }
 };
+/** Thrown where a value is needed that is not worked out. */
+class NotWorkedOut {
+  constructor(readonly value: Lazy) {}
+}
+/** What stands in the way of `settled`, where the machine may work it out. */
+const unsettled = (v: V): Lazy | undefined => {
+  for (;;) {
+    if (v instanceof Lazy && !v.done) return v;
+    if (v instanceof Lazy) v = v.value;
+    else if (v instanceof NameRef) return new Lazy(v, v.scope);
+    else if (v instanceof CellV && v.filled) v = v.value as V;
+    else return undefined;
+  }
+};
+/** Thrown where an answer has an entry that nothing has read. */
+const PUT_OFF = { name: "put off" };
 const refuse = (): never => {
   throw REFUSE;
 };
 
 /** What is taken when first needed. Where it is answered as it was given, it goes back as that. */
 function waiting(v: V, mode: Mode, made: Made): object {
-  const t = new made.Thunk(() => taken(v, "any", mode, made));
-  return made.fields ? Object.assign(t, { from: v }) : t;
+  return Object.assign(new made.Thunk(() => taken(v, "any", mode, made)), { from: v });
 }
 
 /** An argument as compiled code holds it, where it takes this kind. What is not of the kind is refused. */
 function taken(v0: V, kind: Kind, mode: Mode, made: Made): unknown {
   const v = settled(v0);
+  if (v === undefined) {
+    const it = unsettled(v0);
+    if (it !== undefined) throw new NotWorkedOut(it);
+  }
   const fields = v instanceof Bits || v instanceof Struct || v instanceof Fn ? v.fields : undefined;
   if (fields !== undefined && !made.fields) throw CARRIES;
   if (fields !== undefined && ![...fields.keys()].every(droppedByAll)) return refuse();
   let x = contentTaken(v, kind, mode, made);
-  if (!made.fields || kind !== "any") return x;
+  if (kind !== "any") return x;
+  if (!made.fields) return x instanceof made.Structure ? Object.assign(x, { from: v }) : x;
   for (const [name, held] of fields ?? []) x = made.carry(x, name, waiting(held, mode, made));
   return fields !== undefined || x instanceof made.Structure ? Object.assign(x as object, { from: v }) : x;
 }
@@ -218,19 +259,31 @@ function contentTaken(v: V | undefined, kind: Kind, mode: Mode, made: Made): unk
   return refuse();
 }
 
+/** Who is answered: a host, or the machine, which gives how it makes a structure. */
+interface Asked { readonly k: Kernel; readonly structure?: (entries: Struct["entries"]) => Struct }
 /** What compiled code answers, as a value of the kernel. */
-function given(k: Kernel, x: unknown, kind: Kind, made: Made): Value {
+function given(to: Asked, x: unknown, kind: Kind, made: Made): Value {
+  const { k, structure } = to;
   if (x instanceof made.Code) return (x.from as unknown as Value | undefined) ?? refuse();
-  const from = made.fields && typeof x === "object" ? (x as { from?: Value }).from : undefined;
+  const from = (structure !== undefined || made.fields) && typeof x === "object" ? (x as { from?: Value }).from : undefined;
   // A constant goes back as its name: what that is tied to was worked out here, and not yet there.
-  if (from !== undefined) return (from as unknown) instanceof NameRef || (from as unknown) instanceof Lazy ? k.current(k.evaluate(from).value) : from;
-  const entry = (e: unknown): Value => (e instanceof made.Thunk && (e as { from?: Value }).from) || given(k, made.F(e), "any", made);
+  if (from !== undefined) return structure === undefined && ((from as unknown) instanceof NameRef || (from as unknown) instanceof Lazy) ? k.current(k.evaluate(from).value) : from;
+  const entry = (e: unknown): V => {
+    if (e instanceof made.Thunk) {
+      const { from, v } = e as { from?: V; v?: unknown };
+      // To a host, what was handed over without fields goes back worked out, as all else does.
+      if (from !== undefined && (structure !== undefined || made.fields)) return from;
+      if (structure !== undefined && v === undefined) throw PUT_OFF;
+    }
+    return given(to, made.F(e), "any", made) as unknown as V;
+  };
+  const built = (entries: Struct["entries"]): Struct => (structure ?? ((all) => new Struct(all)))(entries);
   if (made.fields && x instanceof made.Carrying) {
-    const content = settled(given(k, x.value, "any", made) as unknown as V);
+    const content = settled(given(to, x.value, "any", made) as unknown as V);
     // Bits were made here. A structure may be one that was handed over, which does not carry what this does.
-    const v = content instanceof Bits ? content : content instanceof Struct ? new Struct(content.entries) : refuse();
+    const v = content instanceof Bits ? content : content instanceof Struct ? built(content.entries) : refuse();
     const fields: [Sym, V][] = [];
-    for (let c: Carried | undefined = x; c !== undefined; c = c.rest) fields.unshift([c.name, entry(c.held) as unknown as V]);
+    for (let c: Carried | undefined = x; c !== undefined; c = c.rest) fields.unshift([c.name, entry(c.held)]);
     v.fields = new Map(fields);
     return v as unknown as Value;
   }
@@ -238,8 +291,8 @@ function given(k: Kernel, x: unknown, kind: Kind, made: Made): Value {
   if (typeof x === "string") return k.bits(Uint8Array.from(x, (c) => c.charCodeAt(0)));
   if (x instanceof Sym) return new Quoted(x) as unknown as Value;
   if (x instanceof made.Structure) {
-    if (x instanceof made.List) return k.structure(x.items.slice(0, x.length).map((e) => [null, entry(e)] as const));
-    return k.structure((x.keys as Sym[]).map((key, i) => [key as unknown as Value, entry(x[(x.names as string[])[i]])] as const));
+    if (x instanceof made.List) return built(x.items.slice(0, x.length).map((e) => [null, entry(e)])) as unknown as Value;
+    return built((x.keys as Sym[]).map((key, i) => [key, entry(x[(x.names as string[])[i]])])) as unknown as Value;
   }
   const bytes = new Uint8Array(8);
   const d = new DataView(bytes.buffer);
@@ -252,17 +305,14 @@ function given(k: Kernel, x: unknown, kind: Kind, made: Made): Value {
   return k.bits(bytes);
 }
 
-export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
-  let root = f as unknown as V;
-  while (root instanceof Lazy && root.done) root = root.value;
-  if (!(root instanceof Fn)) return { ok: false, reason: "it is not a composed function" };
-  const fn = root;
-  const w = worldOf(k);
-  /** The functions compiled: for values that carry no fields, or for any. A string is why they are not. */
-  interface Version { readonly funcs: readonly Func[]; readonly made: Partial<Record<Mode, Made>> }
-  const versionOf = (fields: boolean): Version | string => {
+/** The functions compiled: for values that carry no fields, or for any. A string is why they are not. */
+interface Version { readonly funcs: readonly Func[]; readonly made: Partial<Record<Mode, Made>> }
+/** Each version, compiled when first asked for. */
+const versionsOf = (w: World, fn: Fn, handed: boolean): ((fields: boolean) => Version | string) => {
+  const all = new Map<boolean, Version | string>();
+  const compiled = (fields: boolean): Version | string => {
     try {
-      const funcs = lower(k, fn, fields);
+      const funcs = lower(w.k, fn, fields, handed);
       return { funcs, made: { numbers: make(w, funcs, "numbers") } };
     } catch (e) {
       if (e instanceof Unsupported) return e.message;
@@ -271,38 +321,68 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
       throw e;
     }
   };
-  const first = versionOf(false);
+  return (fields) => {
+    let v = all.get(fields);
+    if (v === undefined) all.set(fields, (v = compiled(fields)));
+    // A function that handles fields itself was compiled for them the first time.
+    if (!fields && typeof v !== "string" && v.funcs[0].fields) all.set(true, v);
+    return v;
+  };
+};
+type Outcome<T> = { readonly value: T; readonly by: Mode } | { readonly needs: Lazy } | { readonly why: string };
+/** Runs a version in each way of holding an integer it takes, and the one for fields where a value carries some. */
+function answered<T>(w: World, versions: (fields: boolean) => Version | string, run: (made: Made, funcs: readonly Func[]) => T): Outcome<T> {
+  let version = versions(false);
+  for (let mode: Mode = "numbers"; ; ) {
+    if (typeof version === "string") return { why: version };
+    try {
+      return { value: run((version.made[mode] ??= make(w, version.funcs, mode)), version.funcs), by: mode };
+    } catch (e) {
+      if (e === INEXACT) mode = "bigint";
+      else if (e === CARRIES) version = versions(true);
+      else if (e === REFUSE) return { why: "it refuses, or was given what compiled code does not take" };
+      else if (e === PUT_OFF) return { why: "its answer has an entry put off" };
+      else if (e instanceof NotWorkedOut) return { needs: e.value };
+      else if (e instanceof NotHanded) return { why: HANDED + e.why };
+      // The host's stack ran out: the machine keeps a stack of its own.
+      else if (e instanceof RangeError) return { why: "the host's stack ran out" };
+      else throw e;
+    }
+  }
+}
+
+/**
+ * A function as the machine calls it, with arguments that may not be worked out: it gives the answer, or an
+ * argument, or a part of one, that it needs, or why the machine must evaluate the call. A string is why it is
+ * not compiled.
+ */
+export function entry(k: Kernel, fn: Fn, lent: Lent): ((args: readonly V[]) => Outcome<V>) | string {
+  const w = worldOf(k);
+  w.lent = lent;
+  const versions = versionsOf(w, fn, true);
+  const first = versions(false);
+  if (typeof first === "string") return first;
+  const to: Asked = { k, structure: lent.structure };
+  return (args) => answered(w, versions, (m) => given(to, m.value.code(...args.map((a) => waiting(a, m.mode, m))), "any", m) as unknown as V);
+}
+
+export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
+  let root = f as unknown as V;
+  while (root instanceof Lazy && root.done) root = root.value;
+  if (!(root instanceof Fn)) return { ok: false, reason: "it is not a composed function" };
+  const fn = root;
+  const w = worldOf(k);
+  const versions = versionsOf(w, fn, false);
+  const first = versions(false);
   if (typeof first === "string") return { ok: false, reason: first };
   const { params, result } = first.funcs[0];
-  /** Made when a value that carries fields is first handed over, where the function itself handles none. */
-  let other: Version | string | undefined = first.funcs[0].fields ? first : undefined;
 
   const call = (args: readonly Value[], limits?: Limits): Answer => {
-    const machine = (why: string): Answer => {
-      const r = k.evaluate(k.expression(f, [...args]), limits);
-      return { value: k.current(r.value), refuted: r.refuted, ended: r.ended, by: "machine", why };
-    };
-    if (args.length !== params.length) return machine("the number of arguments");
-    let version = first;
-    for (let mode: Mode = "numbers"; ; ) {
-      const { funcs, made } = version;
-      try {
-        const m = (made[mode] ??= make(w, funcs, mode));
-        const value = given(k, m.run(...args.map((a, i) => taken(a as unknown as V, funcs[0].params[i], mode, m))), funcs[0].result, m);
-        return { value, refuted: false, ended: "complete", by: mode };
-      } catch (e) {
-        if (e === INEXACT) mode = "bigint";
-        else if (e === CARRIES) {
-          other ??= versionOf(true);
-          if (typeof other === "string") return machine(other);
-          version = other;
-        } else if (e === REFUSE) return machine("it refuses, or was given what compiled code does not take");
-        else if (e instanceof NotHanded) return machine(HANDED + e.why);
-        // The host's stack ran out: the machine keeps a stack of its own.
-        else if (e instanceof RangeError) return machine("the host's stack ran out");
-        else throw e;
-      }
-    }
+    const r: Outcome<Value> = args.length !== params.length ? { why: "the number of arguments" }
+      : answered(w, versions, (m, funcs) => given({ k }, m.run(...args.map((a, i) => taken(a as unknown as V, funcs[0].params[i], m.mode, m))), funcs[0].result, m));
+    if ("value" in r) return { value: r.value, refuted: false, ended: "complete", by: r.by };
+    const on = k.evaluate(k.expression(f, [...args]), limits);
+    return { value: k.current(on.value), refuted: on.refuted, ended: on.ended, by: "machine", why: "why" in r ? r.why : "it was given what is not worked out" };
   };
   return { ok: true, params, result, source: (mode) => emitJs(first.funcs, mode).text, call };
 }

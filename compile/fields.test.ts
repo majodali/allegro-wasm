@@ -27,10 +27,10 @@ const FIELDS = [
 /** One more, the last, holds a function: only what does not read that is compiled for it. */
 const GIVEN = 15;
 
-/** A text after the fields, in both kernels, with the fields registered. */
+/** A text after the fields, in the kernels, with the fields registered. */
 function program(text: string) {
-  const [k, ref] = [createKernelOf("machine"), createKernelOf("reference")];
-  const [here, there] = [k, ref].map((x) => {
+  const [k, ref, calling] = [createKernelOf("machine"), createKernelOf("reference"), createKernelOf("compiled")];
+  const [here, there, inside] = [k, ref, calling].map((x) => {
     const m = exported(x, `${FIELDS}\n${text}\n`);
     // A field is known once it is registered, which its writer's first use does.
     shown(x, x.evaluate(x.expression(m.get("ready")!, []), STEPS).value, false);
@@ -64,6 +64,7 @@ function program(text: string) {
       const a = before.call(args, STEPS);
       for (const x of [a, after.call(args, STEPS)]) assert.equal(shown(k, x.value, x.refuted), want, `${name}(${t.join(", ")}) by ${x.by}`);
       // `specialize` may lose a refutation (survey/refusal.ts), so what it makes is compared with the machine's own answer for it.
+      if (f === here.get(name)) assert.equal(result(calling, inside.get(name)!, t.map((i) => given(calling, inside, i))), want, `${name}(${t.join(", ")}): the machine calling compiled code against the machine`);
       if (f === here.get(name)) assert.equal(result(ref, there.get(name)!, t.map((i) => given(ref, there, i))), want, `${name}(${t.join(", ")}): the reference against the machine`);
       // An answer is given with its entries worked out: one that holds what is refuted is the machine's.
       return want.includes("refuted") ? "refuted" : a.by;

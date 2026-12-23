@@ -38,6 +38,7 @@
    - **Functions that read the one around them (done):** what they read is handed over as more parameters. This alone moves no `m4` call off the machine; fields and functions as arguments and answers are still in the way.
    - **Values that carry fields (done):** for fields no primitive hands on, as the standard language's two are. `m4` now has 446 of 838 calls answered by compiled code. In all the other 392 an argument holds a function that is read, so functions as arguments come next.
    - **Functions handed over (done):** a function given as an argument or in a structure is compiled when first called, on one runtime shared by all code compiled for the kernel, and goes back as itself. `m4`: all 838 calls answered by compiled code. Not yet: a primitive handed over, and a function made in compiled code given back.
+   - **The machine calls compiled code (in progress; design in `compile/MACHINE.md`):** the hand-over is built, as a kernel variant of its own. Claims, step budgets and a measured policy for when to enter are next.
 5. **Wasm decision:** profile the result; add Wasm only for functions where integer or byte work dominates.
 
 ## To discuss later: lazy arguments, effects and cells

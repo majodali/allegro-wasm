@@ -68,10 +68,10 @@ export function specialize(k: Kernel, f: Value, steps = 20_000n): Value | undefi
   return !r.refuted && r.ended === "complete" && k.kind(v) === "composed-function" ? v : undefined;
 }
 
-/** A text in both kernels, and a function of it compiled. */
+/** A text in the kernels, and a function of it compiled. */
 export function subject(text: string) {
-  const [k, ref] = [createKernelOf("machine"), createKernelOf("reference")];
-  const [here, there] = [exported(k, text), exported(ref, text)];
+  const [k, ref, calling] = [createKernelOf("machine"), createKernelOf("reference"), createKernelOf("compiled")];
+  const [here, there, inside] = [exported(k, text), exported(ref, text), exported(calling, text)];
   const compiled = (name: string): Compiled => {
     const c = compile(k, here.get(name)!);
     assert.ok(c.ok, c.ok ? "" : `${name}: ${c.reason}`);
@@ -83,6 +83,8 @@ export function subject(text: string) {
     const a = c.call(args.map((x) => value(k, x)), STEPS);
     const at = `${name}(${args.map((x) => (typeof x === "object" ? "{...}" : Object.is(x, -0) ? "-0" : String(x))).join(", ")}) by ${a.by}`;
     assert.equal(shown(k, a.value, a.refuted), want, `${at}, against the machine`);
+    // What `specialize` made is this kernel's own; the function as written may refuse where that answers.
+    if (f === here.get(name)) assert.equal(evaluated(calling, inside.get(name)!, args), want, `${at}: the machine calling compiled code against the machine`);
     // The reference kernel evaluates on the host's stack, and is slow: it is left out of the larger cases.
     if (slow) assert.equal(evaluated(ref, there.get(name)!, args), want, `${at}: the reference against the machine`);
     return a.by;

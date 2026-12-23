@@ -1,7 +1,9 @@
-// The surveyed programs on the machine and compiled. Run it with nothing beside it.
+// The surveyed programs on the machine and compiled, and whole programs on the machine alone and calling
+// compiled code. Run it with nothing beside it.
 //
 //   npm run bench
 
+import { emitTimed, flatInput, read, runNew, SPEED_DIR, withInput, withSizes } from "../next/corpus/speed/programs.js";
 import { createKernelOf } from "../next/kernel/create.js";
 import { subjects } from "../survey/programs.js";
 import { compile } from "./index.js";
@@ -44,4 +46,32 @@ for (const s of subjects) for (const { name, timed: input } of s.functions) {
     const t = timed(() => void call(args, STEPS), 30);
     console.log(`  ${how}, by ${a.by}: ${t.settled.toFixed(3)} ms, ${Math.round(machine / t.settled)}x (${how === "specialized" ? `specializing ${specializing.toFixed(1)} ms, ` : ""}compiling ${compiling.toFixed(1)} ms)`);
   }
+}
+
+/** Whole programs, from the kernel's making to the last line, compiling included: the median of five runs after one. */
+const typed = read(`${SPEED_DIR}/typed.alg`);
+const programs = {
+  "loop, 100,000 turns": "capability output\nsum(i, n, acc) => if i > n then acc else sum(i + 1, n, acc + i)\noutput.write(int.text(sum(1, 100000, 0)))\n",
+  "parser, 64 terms": withInput(read(`${SPEED_DIR}/parser.alg`), flatInput(64)),
+  "typed halving, 8,192": withSizes(typed, { squares: 1, letters: 1, halving: 8192 }),
+  "typed squares, 2,048": withSizes(typed, { squares: 2048, letters: 1, halving: 1 }),
+  "four short lines": "capability output\nf(x) => x * 3 + 1\ng(i, n) => if i > n then 0 else 1 + g(i + 1, n)\noutput.write(int.text(f(1)))\noutput.write(int.text(g(1, 10)))\n",
+  "3,000 functions made and handed over": "capability output\ntwice(f, x) => f(f(x))\ngo(i, acc) => if i == 0 then say(acc) else go(i - 1, twice((x) => x + i, acc))\nsay(n) => output.write(int.text(n))\ngo(3000, 0)\n",
+};
+console.log("whole programs: machine, calling compiled code");
+for (const [name, text] of Object.entries(programs)) {
+  const { program } = emitTimed(text);
+  const said: string[] = [];
+  const ms: number[] = [];
+  for (const variant of ["machine", "compiled"]) {
+    const runs: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const r = await runNew(program, () => createKernelOf(variant));
+      if (i > 0) runs.push(r.ms);
+      said.push(r.lines.join("\n"));
+    }
+    ms.push(median(runs));
+  }
+  if (new Set(said).size !== 1) throw new Error(`${name}: the lines differ`);
+  console.log(`  ${name}: ${ms[0].toFixed(1)} ms, ${ms[1].toFixed(1)} ms`);
 }

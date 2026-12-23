@@ -25,23 +25,28 @@ Node 22, after `npm ci`.
   `UPSTREAM.md` with any change made to it.
 - Allegro itself stays untouched: work here has only read it.
 - First scope: pure functions, no cells, arguments that can be evaluated eagerly. Lazy arguments,
-  effects and cells are to be discussed before work on them starts.
+  effects and cells are to be discussed before work on them starts (lazy arguments since were: see below).
 - The first goals are the specialized parser and typed programs.
-- Step counts are ignored until the system works. A worker thread comes later, for large functions only.
+- Step counts were ignored until the system worked. A worker thread comes later, for large functions only.
+- Compiled code may count fewer steps than the machine, and evaluates arguments lazily. It is a third kernel
+  variant. What proves good goes to Allegro as proposals; nothing is merged back directly.
+- For now a function is compiled and entered at its first call. When to enter needs measuring.
 - So far the user has approved each step, and each commit, before it was made.
 
 ## Where it stands (2026-12-23)
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
-1 to 4 of the plan are done. Values that carry fields, functions handed over, `symbol`, `apply` and the
-primitives on texts were added after that, and are done too: 51 of 51 tests pass. Of the 148 `m4`
-functions 126 are compiled, and compiled code answers 1,514 of their calls on the machine kernel and 1,621
-on the reference one, as both kernels do.
+1 to 4 of the plan are done. The machine can now call compiled code itself, as the kernel variant `compiled`
+(`compile/enter.ts`); `machine` stays the default. 65 of 65 tests pass, and every corpus and `m4` program does
+what it states on the new variant. Whole programs run about 20 to 200 times faster where compiled code can answer
+the outermost calls, and no faster where recursion is too deep for the host's stack.
 
-**Proposed next, not yet agreed:**
+**Agreed, in this order** (`compile/MACHINE.md`): claims counted, then a step budget, then a measured policy for
+when to enter. Until the budget is there, a program that does not end runs on.
 
-1. The machine calling compiled code: only a host does now, so no program gets faster yet. It needs a step
-   budget.
+**Proposed after that, not yet agreed:**
+
+1. An entry of an answer that nothing has read, given back still put off.
 2. A primitive handed over as a value, and a function made in compiled code given back in an answer.
    Both go to the machine now.
 3. The 14 `m4` functions that are too large (`LARGEST` in `compile/lower.ts`): why has not been looked at.
@@ -63,6 +68,7 @@ on the reference one, as both kernels do.
 - A new feature is checked against both kernels, on the corpus, and by planting faults in the compiler to
   see that a test catches each. Start that from a passing suite: from a failing one every fault looks
   caught. Give each run a time limit, as a fault may make compiled code run for ever. The runner was a
-  throwaway script and is not kept.
+  throwaway script and is not kept. Run an unfaulted copy beside them, and end the whole process group of a run
+  that is stopped: test processes left behind slowed the rest until everything timed out, and so looked caught.
 - Do not print a corpus argument in full: some are endless streams.
 - In Allegretto, a lambda cannot have an indented body, and `use`, `none` and `is` cannot be names.

@@ -362,7 +362,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
     ...(variables.size > 0 ? [`    let ${[...variables].map((b) => `v${b.id}`).join(", ")};`] : []),
     [...later.values()].join("") + body.replaceAll("\0", own ? "a" : "p") + "  }",
     "}",
-    ...(f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = ${f.fields && f.source !== undefined ? `from(f${f.id}(), sources[${f.id}])` : `f${f.id}()`}); }`] : []),
+    ...(f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = ${f.source !== undefined ? `from(f${f.id}(), sources[${f.id}])` : `f${f.id}()`}); }`] : []),
     ...(f.asValue && f.captures.length === 0 ? [`const m${f.id} = ${codeOf(f, [])};`] : []),
   ].join("\n");
 }
