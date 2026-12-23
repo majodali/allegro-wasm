@@ -14,7 +14,7 @@ Node 22, after `npm ci`.
 - `npm run typecheck`
 - `npm test`: the whole suite, about 20 s
 - `bash compile/m4.sh [Allegro path or URL]`: the check on the standard language's programs (`m4`), about
-  2 minutes. It clones Allegro at the pinned commit (from GitHub if no path is given) and only reads it.
+  20 s, and 3 minutes the first time, for records it then keeps in `dist/`. It clones Allegro at the pinned commit (from GitHub if no path is given) and only reads it.
 - `npm run bench`: timings. Only valid on a quiet computer.
 - `npm run survey`: writes to `survey/made/`, which git ignores
 
@@ -32,7 +32,7 @@ Node 22, after `npm ci`.
 ## Where it stands (2026-12-20)
 
 Work is on the branch `main`. Steps 1 to 4 of the plan are done. Values that carry fields and
-functions handed over were added after that, and are done too: 46 of 46 tests pass, and compiled code
+functions handed over were added after that, and are done too: 47 of 47 tests pass, and compiled code
 answers all 838 `m4` calls, as both kernels do.
 
 **Proposed next, not yet agreed:**

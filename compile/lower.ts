@@ -14,6 +14,8 @@ import { Binding, Func, partsOf, PRIMITIVES, Unsupported, type Node } from "./ir
 const NAMES = new Map(shipped.map((p) => [p.hash, p.name] as const));
 /** A function larger than this is not compiled. */
 const LARGEST = 20_000;
+/** What a function reads is looked for no deeper than this: the search goes on the host's stack. */
+const DEEPEST = 500;
 
 /** Bytes as a text of characters from 0 to 255. */
 export const bytesText = (bytes: Uint8Array): string => {
@@ -129,9 +131,15 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
   /** True where a function surely reads nothing of the functions around it, nor, without `names`, any name of the program. */
   const alone = (it: Fn | Lazy, env: Env | undefined, names = true): boolean => {
     const [own, met] = [new Set<Param>(), new Map<Fn, Set<object | undefined>>()];
-    let room = it instanceof Fn ? 2_000 : 20_000;
+    let [room, deep] = [it instanceof Fn ? 2_000 : 20_000, 0];
     const free = (v0: V, at: Env | undefined): boolean => {
-      if (--room < 0) return false;
+      if (--room < 0 || deep >= DEEPEST) return false;
+      deep++;
+      const is = freeIn(v0, at);
+      deep--;
+      return is;
+    };
+    const freeIn = (v0: V, at: Env | undefined): boolean => {
       const v = value(v0);
       if (v instanceof Lazy) return free(v.value, scopeOf(v, at));
       if ((v instanceof Bits || v instanceof Struct || v instanceof Fn) && v.fields !== undefined && ![...v.fields.values()].every((x) => free(x, at))) return false;

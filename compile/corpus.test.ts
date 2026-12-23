@@ -15,7 +15,10 @@ import type { Kernel, Value } from "../next/kernel/interface.js";
 import { compile, HANDED } from "./index.js";
 import { exported, shown, specialize, STEPS } from "./support.js";
 
-const FILES = programFiles(ROOT);
+/** `m4.sh` runs each program apart, and adds up the answers itself: CORPUS_PROGRAM is the end of a program's path. */
+const ONLY = process.env.CORPUS_PROGRAM;
+const FILES = programFiles(ROOT).filter((file) => ONLY === undefined || file.endsWith(ONLY));
+const LEAST = ONLY === undefined ? 1_000 : 1;
 const text = (file: string): string => fs.readFileSync(`${ROOT}/${file}`, "utf8");
 const short = (file: string): string => file.replace("next/corpus/allegretto/", "");
 const count = (to: Record<string, number>, what: string): void => {
@@ -88,7 +91,7 @@ for (const variant of ["machine", "reference"] as const) test(`every call the co
   }
   console.log(JSON.stringify({ programs: FILES.length, functions, by, "not compiled": reasons, "handed what is not compiled": handed, "left to the machine for no reason known": why }, null, 1));
   assert.deepEqual(why, {});
-  assert.ok(by.numbers >= 1_000, `only ${by.numbers} answered by compiled code`);
+  assert.ok(by.numbers >= LEAST, `only ${by.numbers} answered by compiled code`);
 });
 
 /** A program that only writes lines, as one that gives them: each statement at its top is bound, and `f` gives them all. */

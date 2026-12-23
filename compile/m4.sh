@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # The compiler on the three programs of Allegro's milestone 4, which are in the standard language. The
 # engine that reads it is not copied here, so this makes a copy of Allegro at the pinned commit, puts our
-# kernel and compiler in it, and runs the corpus check on m4 alone, against both kernels.
+# kernel and compiler in it, and runs the corpus check on m4 alone, against both kernels. Each program is
+# run apart against each kernel, as many at a time as there are processors: one run after another in one
+# process hides what goes wrong only in a process just started.
+#
+# Allegro first makes records of its standard language, which takes minutes. They are kept in dist/, which
+# git ignores, by the pinned commit and the kernel that made them, so that only the first run makes them.
 #
 #   bash compile/m4.sh [an Allegro repository: a path or a URL]
 #
@@ -21,6 +26,32 @@ ln -s "$here/node_modules" node_modules
 cp "$here"/next/kernel/{machine,values,core}.ts next/kernel/
 rm -rf compile && cp -r "$here/compile" compile
 rm -rf next/corpus/allegretto/m[1-3]
-# The check asks for 1,000 answers by compiled code, which three programs do not make.
-sed -i 's/by.numbers >= 1_000/by.numbers >= 800/' compile/corpus.test.ts
-node --import tsx --test --test-timeout=500000 --test-name-pattern "every call" compile/corpus.test.ts
+
+records="$here/dist/m4-$({ echo "$pin"; cat next/kernel/{machine,values,core}.ts; } | git hash-object --stdin)"
+if [ -d "$records" ]; then mkdir -p dist && cp -r "$records" dist/next-built
+else
+  echo "making the records of the standard language, which takes minutes"
+  node --import tsx next/tools/build-records.ts
+  mkdir -p "$here/dist" && cp -r dist/next-built "$records.$$" && mv "$records.$$" "$records"
+fi
+
+check() { # a program and a kernel
+  local log="$work/$2-$(basename "$1").log"
+  if CORPUS_PROGRAM="/$1" node --import tsx --test --test-reporter=tap --test-timeout=200000 \
+    --test-name-pattern "every call.*by the $2 kernel" compile/corpus.test.ts > "$log" 2>&1
+  then echo "ok: $1, as by the $2 kernel"
+  else echo "FAILED: $1, as by the $2 kernel"; cat "$log"; return 1
+  fi
+}
+export -f check
+export work
+programs="$(cd next/corpus/allegretto && ls -d m4/*.alg)"
+for kernel in machine reference; do for program in $programs; do echo "$program $kernel"; done; done |
+  xargs -P "$(node -p "os.availableParallelism()")" -L 1 bash -c 'check "$@"' check
+
+# The answers given by compiled code, of the 838 calls the programs make.
+for kernel in machine reference; do
+  answers="$(cat "$work/$kernel"-*.log | sed -n 's/.*"numbers": \([0-9]*\).*/\1/p' | awk '{ n += $1 } END { print n + 0 }')"
+  echo "$kernel: $answers answered by compiled code"
+  [ "$answers" -ge 800 ]
+done

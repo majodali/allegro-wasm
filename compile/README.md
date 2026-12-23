@@ -64,7 +64,8 @@ else c.reason;                       // why it stays on the machine
 
 Effects, `then` and the other primitives that order them, cells, modules and keys, fields with another rule, the outcome
 of a claim used as a value, `apply`, `symbol`, a binding that reads itself other than through a
-function, and primitives on texts other than `int.text` and the kernel's own.
+function, and primitives on texts other than `int.text` and the kernel's own. Nor a function nested too deep for the
+compiler, which goes through it on the host's stack: a sum of 1,500 terms written out is.
 
 ## Functions handed over
 
@@ -104,7 +105,7 @@ larger surveyed inputs, and the specialized random programs, are compared with t
 - 35 programs that only write lines are compiled whole, and give the lines they state.
 
 The three programs of `m4` are in the standard language, whose engine is not copied. `m4.sh` runs them
-in a copy of Allegro, against both kernels: every answer agreed. Of 148 functions, 71 are compiled, and
+in a copy of Allegro, each in a process of its own, against both kernels: every answer agreed. Of 148 functions, 71 are compiled, and
 compiled code answers all 838 of their calls (446 before functions were handed over).
 
 88 faults were put into the compiler on purpose, 45 of them in what handles fields and 12 in what

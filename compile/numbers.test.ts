@@ -79,6 +79,11 @@ test("an argument that may not be needed and calls a function is evaluated only 
   for (const x of [0n, 1n, 4607182418800017408n]) s.same("both", s.compiled("both"), [x]);
 });
 
+test("a function nested too deep for the compiler is refused with the reason", () => {
+  assert.equal(reason(`export f(x) => x${" + 1".repeat(900)}\n`), "compiled");
+  assert.equal(reason(`export f(x) => x${" + 1".repeat(1_500)}\n`), "it is nested too deep");
+});
+
 test("a recursion too deep for the host's stack is answered by the machine", () => {
   const s = subject("down(n) => if n <= 0 then 0 else 1 + down(n - 1)\nexport depth(n) => down(n)\n");
   const c = s.compiled("depth");

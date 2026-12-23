@@ -264,6 +264,8 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
       return { funcs, made: { numbers: make(w, funcs, "numbers") } };
     } catch (e) {
       if (e instanceof Unsupported) return e.message;
+      // The compiler goes through a function on the host's stack, which it may not fit.
+      if (e instanceof RangeError) return "it is nested too deep";
       throw e;
     }
   };
