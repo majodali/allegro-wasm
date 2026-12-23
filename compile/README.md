@@ -67,7 +67,7 @@ else c.reason;                       // why it stays on the machine
 
 Effects, `then` and the other primitives that order them, cells, modules and keys, fields with another rule, the outcome
 of a claim used as a value, a binding that reads itself other than through a
-function, and primitives on texts other than `int.text`, `text.starts` and the kernel's own. Nor a function nested too deep for the
+function, and the primitive `bits.int`. Nor a function nested too deep for the
 compiler, which goes through it on the host's stack: a sum of 1,500 terms written out is.
 
 ## Functions handed over
@@ -105,12 +105,16 @@ larger surveyed inputs, and the specialized random programs, are compared with t
 - A call answered by the machine must have a known reason: it refuses, it was handed what is not
   compiled, the answer holds a function, or an argument waits or carries the outcome of a claim. 14 calls
   are handed what is not compiled: a primitive (4), or a function that uses one as a value (10).
-- 35 programs that only write lines are compiled whole, and give the lines they state.
+- 33 programs that only write lines are compiled whole, before the machine has run them, and give the lines
+  they state.
 
 The three programs of `m4` are in the standard language, whose engine is not copied. `m4.sh` runs them
-in a copy of Allegro, each in a process of its own, against both kernels: every answer agreed. Of 148 functions, 71 are compiled, and
-compiled code answers all 838 of their calls (446 before functions were handed over). `symbol`, `apply`
-and `text.starts` moved none of the other 77: 67 of them came to `text.until` next.
+in a copy of Allegro, each in a process of its own, against both kernels: every answer agreed. Of 148 functions, 126 are compiled.
+Compiled code answers 1,514 of the calls made on the machine kernel and 1,621 of those on the reference
+kernel. The machine answers 154 and 34: some refuse, some give a function made in
+them, and some are handed what is not compiled. Of the 22
+not compiled, 14 are too large, 6 handle a primitive, a key or a cell as a value, and 2 call a module.
+The reason given for a function is only the first one met.
 
 88 faults were put into the compiler on purpose, 45 of them in what handles fields and 12 in what
 handles functions handed over. Tests were added for those that got past at first, and all but five are
@@ -120,7 +124,8 @@ for what was put off (two), a value whose field reads a parameter around it, a s
 put off, and a name hidden by another of the same name.
 
 17 more were put into what handles `symbol`, `apply` and `text.starts`. Five got past at first; tests were
-added, and all are caught.
+added, and all are caught. Of 21 in what handles the other primitives on texts, one got past and was then
+caught, and one changes no answer.
 
 ## Measured
 
@@ -143,5 +148,5 @@ about 5 ms as written; specializing and compiling it took about 135 ms.
 Again on 2026-12-22, on another computer (a cloud one, its machine kernel about 1.5 times slower), at
 `16ccc1a`, `a18b708` and `062dba0`: functions that read those around them, fields and the shared runtime
 cost nothing that shows. The loop stayed about 3,000x, and the parser, in four rounds of 400 calls at each,
-took 7.3, 7.4 and 7.8 ms, less than one round differs from the next. `symbol`, `apply` and `text.starts`
-came after this.
+took 7.3, 7.4 and 7.8 ms, less than one round differs from the next. With `symbol`, `apply`
+and the primitives on texts added, the parser took the same time as at `062dba0`.

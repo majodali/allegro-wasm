@@ -123,10 +123,40 @@ function slice(t, from, n) {
   const [a, l] = [Number(from), Number(n)];
   return a < 0 || l < 0 || a % 8 !== 0 || l % 8 !== 0 || a + l > t.length * 8 ? R() : t.substring(a / 8, (a + l) / 8);
 }
-function starts(t, from, part) {
+// What a parser's terminals stand on: each reads a text from a place, which may be its end.
+function placeIn(t, from) {
   const at = Number(from);
-  return at < 0 || at > t.length ? R() : t.startsWith(part, at);
+  return at < 0 || at > t.length ? R() : at;
 }
+function starts(t, from, part) { return t.startsWith(part, placeIn(t, from)); }
+function byteAt(t, from) {
+  const at = placeIn(t, from);
+  return at === t.length ? -1 : t.charCodeAt(at);
+}
+function until(t, from, part) {
+  const at = placeIn(t, from);
+  if (part.length === 0) R();
+  const i = t.indexOf(part, at);
+  return (i < 0 ? t.length : i) - at;
+}
+// The ranges are pairs of characters, the lowest and the highest of each.
+function span(t, from, ranges) {
+  const at = placeIn(t, from);
+  if (ranges.length % 2 !== 0) R();
+  let end = at;
+  scan: for (; end < t.length; end++) {
+    const c = t.charCodeAt(end);
+    for (let r = 0; r < ranges.length; r += 2) if (c >= ranges.charCodeAt(r) && c <= ranges.charCodeAt(r + 1)) continue scan;
+    break;
+  }
+  return end - at;
+}
+function intIn(t) {
+  if (!/^-?[0-9]+$/.test(t)) R();
+  const n = BigInt(t);
+  return n === BigInt.asIntN(64, n) ? n : R();
+}
+function floatText(x) { return x !== x ? "nan" : x === Infinity ? "inf" : x === -Infinity ? "-inf" : Object.is(x, -0) ? "-0" : String(x); }
 
 // What can be told without evaluating anything, and undefined where it cannot: an entry or an argument
 // that is already there to be worked out is, so what is put off does not pile up.

@@ -33,21 +33,20 @@ Node 22, after `npm ci`.
 ## Where it stands (2026-12-23)
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
-1 to 4 of the plan are done. Values that carry fields, functions handed over, and `symbol`, `apply` and
-`text.starts` were added after that, and are done too: 50 of 50 tests pass, and compiled code answers all
-838 calls of the `m4` functions it compiles, as both kernels do.
+1 to 4 of the plan are done. Values that carry fields, functions handed over, `symbol`, `apply` and the
+primitives on texts were added after that, and are done too: 51 of 51 tests pass. Of the 148 `m4`
+functions 126 are compiled, and compiled code answers 1,514 of their calls on the machine kernel and 1,621
+on the reference one, as both kernels do.
 
 **Proposed next, not yet agreed:**
 
-1. The other primitives on texts: `text.until`, `text.byte`, `text.span`, `text.int` and `float.text`. The
-   reason given for a function is only the first one met: 67 of the 77 `m4` functions not compiled got past
-   `symbol`, `apply` and `text.starts`, and came to `text.until`. A trial with all five, not kept, compiled
-   126 of the 148 and answered about 1,500 calls, every one as both kernels do. Then 14 were too large, 6
-   handled a primitive, a key or a cell as a value, and 2 called a module.
+1. The machine calling compiled code: only a host does now, so no program gets faster yet. It needs a step
+   budget.
 2. A primitive handed over as a value, and a function made in compiled code given back in an answer.
    Both go to the machine now.
-3. The machine calling compiled code: only a host does now, so no program gets faster yet. It needs a step
-   budget.
+3. The 14 `m4` functions that are too large (`LARGEST` in `compile/lower.ts`): why has not been looked at.
+   Six more handle a primitive, a key or a cell as a value, and two call a module. The reason given for a
+   function is only the first one met, so what is behind it shows only once that is compiled.
 4. Later: deep recursion, and the Wasm decision (step 5 of the plan).
 
 **Open:**

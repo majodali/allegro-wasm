@@ -173,6 +173,41 @@ test("a symbol is made from a text, and a text looked for at a place, as the ker
   for (const [name, args] of [["named", ["new"]], ["read", ["ab"]], ["put_in", ["zz"]], ["starts", ["abc", 1n, "b"]], ["starts", ["abc", 3n, ""]]] as const) assert.equal(s.same(name, s.compiled(name), args), "numbers", name);
 });
 
+test("a text is read from a place, and numbers read and written, as the kernel does", () => {
+  const text = [
+    "export byte(t, at) => text.byte(t, at)",
+    "export span(t, at, r) => text.span(t, at, r)",
+    "export until(t, at, u) => text.until(t, at, u)",
+    "export whole(t) => text.int(t)",
+    "export more(t) => text.int(t) + 1",
+    "export written(x) => float.text(x)",
+    "export divided(a, b) => float.text(float.div(a, b)) ++ \"!\"",
+    // Each on BigInt, as the last product does not fit a number.
+    "export large(t, n) => [text.byte(t, 1), text.span(t, 0, \"az\"), text.until(t, 0, \"9\"), text.int(int.text(n)), n * n + text.byte(t, 0) + text.span(t, 0, \"az\") + text.until(t, 0, \"9\")]",
+    "word(t, at, n) => if text.byte(t, at) == -1 then n else word(t, at + text.until(t, at, \" \") + text.span(t, at + text.until(t, at, \" \"), \"  \"), n + 1)",
+    "export words(t) => word(t, 0, 0)",
+    "",
+  ].join("\n");
+  const places: Host[] = [0n, 1n, 2n, 3n, 4n, -1n, 2n ** 60n, "a"];
+  const odd: Host[] = [7n, true, { symbol: "s" }, []];
+  both(text, "byte", [...places.map((at) => ["aé", at]), ["", 0n], ["ABCDEFGH", 7n], ...odd.map((t) => [t, 0n])]);
+  both(text, "span", places.flatMap((at) => ["az", "az09", "09az", "aa", "za", "", "a", "azb", 7n].map((r) => ["ab1", at, r] as Host[])));
+  both(text, "span", [["éé!", 0n, "\u0080é"], ["", 0n, "az"], ["az", 0n, "az"], ["`{", 0n, "az"], ...odd.map((t) => [t, 0n, "az"])]);
+  both(text, "until", places.flatMap((at) => ["a", "b", "ab", "bab", "x", "", "ababa"].map((u) => ["abab", at, u] as Host[])));
+  both(text, "until", [["", 0n, "a"], ["é!", 0n, "!"], ...odd.map((t) => [t, 0n, "a"]), ["abc", 0n, true]]);
+  const digits = ["0", "-0", "7", "-7", "007", "", "-", "+1", " 1", "1 ", "1\n", "1.0", "1e3", "0x1", "\ufeff1", "١", "12345678", "9007199254740991", "9007199254740992", "9007199254740993", "-9007199254740993", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "1".repeat(40)];
+  for (const name of ["whole", "more"]) both(text, name, [...digits, ...odd].map((t) => [t]));
+  const floats = [0, -0, 1, -1.5, 0.1, 1e21, 1e20, 1e-7, 123456789.125, 5e-324, 1.7976931348623157e308, Infinity, -Infinity, NaN];
+  both(text, "written", [...floats, "ab", true].map((x) => [x]));
+  both(text, "divided", [[1, 3], [1, 0], [-1, 0], [0, 0], [0, -5], [6, 2]]);
+  both(text, "words", [["one two  three"], [""], ["é"], [" a"]]);
+  const s = subject(text);
+  for (const [name, args, by] of [
+    ["byte", ["ab", 2n], "numbers"], ["span", ["ab", 2n, "az"], "numbers"], ["until", ["ab", 2n, "a"], "numbers"], ["whole", ["-12"], "numbers"], ["whole", ["9007199254740993"], "bigint"],
+    ["written", [NaN], "numbers"], ["written", [-0], "numbers"], ["large", ["ab9", 2n ** 40n], "bigint"], ["words", ["a b"], "numbers"],
+  ] as const) assert.equal(s.same(name, s.compiled(name), args), by, name);
+});
+
 test("a thing put off in a loop reads the turn it was written in", () => {
   const text = "slow(n) => if n == 0 then 1 else slow(n - 1)\ncollect(n, l) =>\n  sq = n * slow(n)\n  if n == 0 then l else collect(n - 1, {head: sq + n, tail: l})\nexport f(n) => collect(n, {end: n})\nkeep(n, a, b) => if n == 0 then a else keep(n - 1, b, slow(n) + n)\nexport g(n) => keep(n, 0, 0)\n";
   both(text, "f", [[0n], [1n], [6n]]);
@@ -304,7 +339,7 @@ function program(below: (n: number) => number): string {
       case "int": return pick([
         () => `(${e("int")} ${pick(["+", "-", "*", "/", "%"])} ${e("int")})`, () => `(${e("int")} ${pick(["+", "-"])} ${e("int")})`, () => `count([${any()}, ${any()}])`, () => `bits.length(${e("text")})`,
         () => `get(${e("rec")}, \`n)`, () => `sum(${e("list")}, ${e("int")})`, () => `get([${e("int")}, ${e("int")}], ${pick(["0", "1", "1", e("int")])})`,
-        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`, () => `((y) => ${inside()})(${e("int")})`, () => `count(put([${any()}], [], ${any()}))`, () => `apply((y) => ${inside()}, ${pick([`[${e("int")}]`, `put([], [], ${e("int")})`])})`, () => `apply(get(${e("rec")}, \`op), ${pick([`[${e("int")}]`, `put([], [], ${e("int")})`])})`, () => `get(put([${e("int")}], [], ${e("int")}), 1)`,
+        () => `get(${e("rec")}, \`op)(${e("int")})`, () => `get(${e("list")}, \`head)`, () => `size(${e("rec")}, ${e("int")})`, () => `text.byte(${e("text")}, ${pick(["0", "1", e("int")])})`, () => `text.span(${e("text")}, 0, ${pick(["\"az\"", "\"az09\"", e("text")])})`, () => `text.until(${e("text")}, 0, ${e("text")})`, () => `text.int(${pick([e("text"), `int.text(${e("int")})`])})`, () => `((y) => ${inside()})(${e("int")})`, () => `count(put([${any()}], [], ${any()}))`, () => `apply((y) => ${inside()}, ${pick([`[${e("int")}]`, `put([], [], ${e("int")})`])})`, () => `apply(get(${e("rec")}, \`op), ${pick([`[${e("int")}]`, `put([], [], ${e("int")})`])})`, () => `get(put([${e("int")}], [], ${e("int")}), 1)`,
       ])();
       case "text": return pick([() => `(${e("text")} ++ ${e("text")})`, () => `int.text(${e("int")})`, () => `get(${e("rec")}, \`t)`, () => `bits.slice(${e("text")}, 0, ${pick(["0", "8", "8", "16"])})`, () => `spell(${e("list")})`, () => `spelling(${e("sym")})`])();
       case "bool": return pick([

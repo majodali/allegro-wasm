@@ -20,6 +20,11 @@ function prim(name: string, [a, b, c]: readonly string[], mode: Mode): string {
   if (name === "join") return `(${a} + ${b})`;
   if (name === "symbol") return `symbolOf(${a})`;
   if (name === "text.starts") return `starts(${a}, ${b}, ${c})`;
+  if (name === "text.int") return mode === "numbers" ? `C(Number(intIn(${a})))` : `intIn(${a})`;
+  if (name === "float.text") return `floatText(${a})`;
+  // Each gives a count or a byte, as a number.
+  const small = name === "text.byte" ? `byteAt(${a}, ${b})` : name === "text.span" ? `span(${a}, ${b}, ${c})` : name === "text.until" ? `until(${a}, ${b}, ${c})` : undefined;
+  if (small !== undefined) return mode === "numbers" ? small : `BigInt(${small})`;
   if (name === "int.text") return `String(${a})`;
   if (op === "lt" || op === "gt" || op === "le" || op === "ge" || op === "eq") return `(${a} ${JS[op]} ${b})`;
   if (name === "int.float") return mode === "numbers" ? a : `Number(${a})`;

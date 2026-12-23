@@ -49,9 +49,9 @@ programs="$(cd next/corpus/allegretto && ls -d m4/*.alg)"
 for kernel in machine reference; do for program in $programs; do echo "$program $kernel"; done; done |
   xargs -P "$(node -p "os.availableParallelism()")" -L 1 bash -c 'check "$@"' check
 
-# The answers given by compiled code, of the 838 calls the programs make.
+# The answers given by compiled code: 1,514 and 1,621 when the primitives on texts were added.
 for kernel in machine reference; do
   answers="$(cat "$work/$kernel"-*.log | sed -n 's/.*"numbers": \([0-9]*\).*/\1/p' | awk '{ n += $1 } END { print n + 0 }')"
   echo "$kernel: $answers answered by compiled code"
-  [ "$answers" -ge 800 ]
+  [ "$answers" -ge 1450 ]
 done

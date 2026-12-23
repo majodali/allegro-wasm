@@ -102,8 +102,8 @@ test("an argument of another kind, or too many of them, is the machine's to answ
 });
 
 test("what is out of scope is refused with the reason", () => {
-  assert.equal(reason("export f(x) => text.int(x)\n"), "the primitive text.int is not compiled");
-  assert.equal(reason("export f(x) =>\n  g(y) => text.int(x) + y\n  g(1)\n"), "the primitive text.int is not compiled");
+  assert.equal(reason("export f(x) => bits.int(x)\n"), "the primitive bits.int is not compiled");
+  assert.equal(reason("export f(x) =>\n  g(y) => bits.int(x) + y\n  g(1)\n"), "the primitive bits.int is not compiled");
   assert.equal(reason("export f(x) =>\n  y = y + x\n  y\n"), "a binding reads itself");
 });
 
@@ -129,7 +129,7 @@ function program(below: (n: number) => number): string {
       return `${c.name}(${c.takes.map(e).join(", ")})`;
     }
     if (below(4) === 0) return `(if ${e("bool")} then ${e(t)} else ${e(t)})`;
-    if (t === "int") return below(12) === 0 ? `float.int(${e("float")})` : below(10) === 0 ? `int.neg(${e("int")})` : `(${e("int")} ${pick(["+", "-", "*", "+", "-", "*", "/", "%"])} ${e("int")})`;
+    if (t === "int") return below(12) === 0 ? `float.int(${e("float")})` : below(14) === 0 ? `bits.length(float.text(${e("float")}))` : below(10) === 0 ? `int.neg(${e("int")})` : `(${e("int")} ${pick(["+", "-", "*", "+", "-", "*", "/", "%"])} ${e("int")})`;
     if (t === "float") return below(5) === 0 ? `int.float(${e("int")})` : below(8) === 0 ? `float.neg(${e("float")})` : `float.${pick(["add", "sub", "mul", "div"])}(${e("float")}, ${e("float")})`;
     return below(3) === 0 ? `float.${pick(["lt", "gt", "le", "ge", "eq"])}(${e("float")}, ${e("float")})` : below(5) === 0 ? `(${e("bool")} && ${e("bool")})` : `(${e("int")} ${pick(["<", ">", "<=", ">=", "==", "!="])} ${e("int")})`;
   };

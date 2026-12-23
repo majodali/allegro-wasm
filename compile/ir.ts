@@ -111,7 +111,12 @@ export const PRIMITIVES: Readonly<Record<string, readonly [takes: readonly Kind[
   "int.float": [["int"], "float"],
   "float.int": [["float"], "int"],
   "int.text": [["int"], "text"],
+  "float.text": [["float"], "text"],
+  "text.byte": [["text", "int"], "int"],
+  "text.int": [["text"], "int"],
+  "text.span": [["text", "int", "text"], "int"],
   "text.starts": [["text", "int", "text"], "bool"],
+  "text.until": [["text", "int", "text"], "int"],
   // The kernel's own over bits.
   length: [["text"], "int"],
   slice: [["text", "int", "int"], "text"],

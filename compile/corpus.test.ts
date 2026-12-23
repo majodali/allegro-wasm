@@ -123,22 +123,24 @@ test("a program of the corpus compiled whole gives the lines it states", () => {
       count(left, `${short(file)}: ${(e as Error).message.slice(0, 120)}`);
       continue;
     }
+    // Compiled and called before the machine runs it: what that has worked out would be read, and not compiled.
+    const c = compile(k, f);
+    const a = c.ok ? c.call([], STEPS) : undefined;
     const want = `{${pins.lines.map((l) => `${Buffer.byteLength(l) * 8}:${Buffer.from(l).toString("hex")}`).join(", ")}}`;
     if (answer(k, f, []) !== want) {
       count(left, `${short(file)}: the machine gives other lines`);
       continue;
     }
-    const c = compile(k, f);
     if (!c.ok) {
       count(left, `${short(file)}: ${c.reason}`);
       continue;
     }
-    const a = c.call([], STEPS);
+    assert.ok(a !== undefined);
     assert.equal(shown(k, a.value, a.refuted), want, file);
     count(by, a.by);
   }
   console.log(JSON.stringify({ by, "left out": left }, null, 1));
-  assert.ok(by.numbers >= 35, `only ${by.numbers} answered by compiled code`);
-  // These two write from inside a function handed over, or under a condition.
-  assert.deepEqual(Object.keys(left).map((x) => x.split(":")[0]), ["m3/effects.alg", "m3/streams.alg"]);
+  assert.ok(by.numbers + by.bigint >= 33 && by.machine === undefined, `answered by ${JSON.stringify(by)}`);
+  // The first and the last write from inside a function handed over, or under a condition. The others hold what is not compiled.
+  assert.deepEqual(Object.keys(left).map((x) => x.split(":")[0]), ["m3/effects.alg", "m3/namespaces.alg", "m3/specialize.alg", "m3/streams.alg"]);
 });

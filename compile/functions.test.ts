@@ -120,10 +120,10 @@ test("where a function handed over leaves the numbers, or is called with too few
 });
 
 test("a function handed over that is not compiled leaves the call to the machine", () => {
-  const text = "export call(f, x) => f(x)\nexport byte(t) => text.byte(t, 0)\nexport hello(x) => \"hi\"\n";
-  const { by, why } = calls(text, "call", [[fn("byte"), { host: "abc" }], [fn("hello"), n(1n)]]);
+  const text = "export call(f, x) => f(x)\nexport whole(t) => bits.int(t)\nexport hello(x) => \"hi\"\n";
+  const { by, why } = calls(text, "call", [[fn("whole"), { host: "abc" }], [fn("hello"), n(1n)]]);
   assert.deepEqual([by[0], by[1]], ["machine", "numbers"]);
-  assert.equal(why[0], "what it was handed is not compiled: the primitive text.byte is not compiled");
+  assert.equal(why[0], "what it was handed is not compiled: the primitive bits.int is not compiled");
 });
 
 test("a function handed over that writes a field is compiled for fields, and so is what it is handed to", () => {
