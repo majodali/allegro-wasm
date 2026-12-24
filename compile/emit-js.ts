@@ -17,7 +17,7 @@ function prim(name: string, [a, b, c]: readonly string[], mode: Mode): string {
   const [of, op] = name.split(".");
   if (name === "length") return mode === "numbers" ? `(${a}.length * 8)` : `BigInt(${a}.length * 8)`;
   if (name === "slice") return `slice(${a}, ${b}, ${c})`;
-  if (name === "join") return `(${a} + ${b})`;
+  if (name === "join") return `join(${a}, ${b})`;
   if (name === "symbol") return `symbolOf(${a})`;
   if (name === "text.starts") return `starts(${a}, ${b}, ${c})`;
   if (name === "text.int") return mode === "numbers" ? `C(Number(intIn(${a})))` : `intIn(${a})`;
@@ -181,6 +181,8 @@ function func(f: Func, mode: Mode, shared: Shared): string {
         if (a.op === "symbol") return to(`sameSymbol(${expr(b, "any", held)}, ${expr(a, "any", held)})`, "bool");
         const [x, y] = [giving(a), giving(b)];
         const kind = x === "word" ? y : y === "word" ? x : x === y ? x : "any";
+        // A text longer than eight bytes costs steps to compare.
+        if (kind === "text" && !n.args.some((x) => x.op === "text" && x.bytes.length < 8)) return to(`sameText(${expr(a, kind, held)}, ${expr(b, kind, held)})`, "bool");
         if (kind === "int" || kind === "text" || kind === "bool") return to(`(${expr(a, kind, held)} === ${expr(b, kind, held)})`, "bool");
         // Equality is of bits: zero is not minus zero, and what is not a number is itself.
         if (kind === "float") return to(`Object.is(${expr(a, kind, held)}, ${expr(b, kind, held)})`, "bool");
@@ -360,7 +362,8 @@ function func(f: Func, mode: Mode, shared: Shared): string {
   return [
     `// ${f.name.replace(/[^\w. ()-]/g, "?")}`,
     `function f${f.id}(${names.map((i) => (own ? `a${i}` : `p${i}`)).join(", ")}) {`,
-    loops ? "  L: for (;;) {" : "  {",
+    // A step for each call and each turn. A constant is no call.
+    `  ${loops ? "L: for (;;) " : ""}{${f.constant ? "" : " if (--FUEL.n < 0) FUEL.more();"}`,
     ...(own && names.length > 0 ? [`    let ${names.map((i) => `p${i} = a${i}`).join(", ")};`] : []),
     ...(variables.size > 0 ? [`    let ${[...variables].map((b) => `v${b.id}`).join(", ")};`] : []),
     [...later.values()].join("") + body.replaceAll("\0", own ? "a" : "p") + "  }",

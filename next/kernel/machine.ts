@@ -214,8 +214,14 @@ export interface Lent {
   structure(entries: Struct["entries"]): Struct;
   /** The function as written that one was made from. */
   writtenOf(fn: Fn): Fn;
-  /** Counts the claims a call it answered decided, each as it was evaluated and how often, with what they and the answer may rest on. */
-  answered(claims: readonly (readonly [Expr, number])[], rests: readonly Rest[]): void;
+  /** Counts the claims a call it answered decided, each as it was evaluated and how often, with what they and the answer may rest on, and the steps it took. */
+  answered(claims: readonly (readonly [Expr, number])[], rests: readonly Rest[], steps: number): void;
+  /** How many steps a call may take now: none where those that came to nothing were as many as the budget. */
+  steps(): number;
+  /** Tells of steps that came to no answer. They are not the evaluation's, which takes others for the same. */
+  wasted(steps: number): void;
+  /** Ends the evaluation at its limit: the steps a call was given ran out. */
+  spent(): never;
 }
 export type Entering = (k: Kernel, lent: Lent) => Enter;
 export class Needed {
@@ -295,6 +301,8 @@ export const machineWith = (entering: Entering | undefined): Kernel => {
   const stacksRun: Stack[] = [];
   let spent = 0;
   let budget = Infinity;
+  /** The steps an `Enter` took for what it did not answer, in the call of the interface now running. */
+  let wasted = 0;
   /** What the evaluations now under way rest on: one collector for each claim or binding being evaluated. */
   let collectors: Map<string, Rest>[] = [];
   /** The capability part now running, so a cell it makes knows where its answer comes from. */
@@ -4648,7 +4656,7 @@ export const machineWith = (entering: Entering | undefined): Kernel => {
     deepest = 0;
     specializing = { calls: 0, steps: 0, instances: 0, parts: 0, written: 0 };
     budget = limits?.steps ?? Infinity;
-    attempts = withoutEffects = 0;
+    attempts = withoutEffects = wasted = 0;
     const was = evaluating;
     evaluating = true;
     try {
@@ -4957,7 +4965,14 @@ export const machineWith = (entering: Entering | undefined): Kernel => {
   };
   enter = entering?.(kernel, {
     writtenOf,
-    answered: (claims, rests) => {
+    steps: () => (wasted < budget ? budget - spent : 0),
+    wasted: (steps) => void (wasted += steps),
+    spent: () => {
+      spent = budget;
+      throw new LimitReached();
+    },
+    answered: (claims, rests, steps) => {
+      spent += steps;
       rests.forEach(rest);
       for (const [claim, times] of claims) decidedElsewhere(claim, times, [{ kind: "kernel", variant: VARIANT }, ...rests]);
     },

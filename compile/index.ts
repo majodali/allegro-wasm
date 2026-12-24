@@ -21,7 +21,7 @@ import { runtime, type Mode } from "./runtime-js.js";
 export interface Answer {
   readonly value: Value;
   readonly refuted: boolean;
-  /** How the evaluation ended. Compiled code always ends "complete". */
+  /** How the evaluation ended. Compiled code ends "complete", or "limit" where the steps it was given ran out. */
   readonly ended: "complete" | "limit" | "paused";
   readonly by: Mode | "machine";
   /** Where the machine answered: why. */
@@ -32,13 +32,52 @@ export interface Compiled {
   readonly params: readonly Kind[];
   readonly result: Kind;
   source(mode: Mode): string;
-  /** Calls it with values already worked out. The limits are the machine's, where the call goes back to it. */
+  /** Calls it with values already worked out. The steps are for compiled code, and again for the machine where the call goes back to it. */
   call(args: readonly Value[], limits?: Limits): Answer;
 }
 export interface NotCompiled { readonly ok: false; readonly reason: string }
 
 const INEXACT = { name: "inexact" };
 const REFUSE = { name: "refuse" };
+/** Thrown where the steps given ran out. */
+const SPENT = { name: "spent" };
+/**
+ * The steps compiled code may take. It counts `n` down itself, one for each function entered and each turn of a
+ * loop: a small integer, so that this is fast, filled up again from what else was given.
+ */
+class Fuel {
+  n = 0;
+  private rest = 0;
+  private given = 0;
+  start(steps: number): void {
+    this.n = this.given = 0;
+    this.rest = steps;
+  }
+  get used(): number {
+    return this.given - this.n;
+  }
+  private fill(): void {
+    const some = Math.min(this.rest, 2 ** 30);
+    if (!(some > 0)) throw SPENT;
+    this.rest -= some;
+    this.given += some;
+    this.n += some;
+  }
+  /** Called where the one step just taken was not there. */
+  more(): void {
+    this.n = 0;
+    this.fill();
+    this.n--;
+  }
+  spend(steps: number): void {
+    while (steps > this.n) {
+      steps -= this.n;
+      this.n = 0;
+      this.fill();
+    }
+    this.n -= steps;
+  }
+}
 /** Thrown where code that knows nothing of fields is given a value that carries some. */
 const CARRIES = { name: "carries" };
 const PLAIN_NAN = 0x7ff8000000000000n;
@@ -74,6 +113,8 @@ interface World {
   /** The claims counted, numbered, and how often each held in the call now answered. */
   readonly claims: Symbols;
   readonly tally: Map<number, number>;
+  /** The steps left to the call now answered. */
+  readonly fuel: Fuel;
   readonly runtimes: Partial<Record<Mode, Runtime>>;
   /** Where the machine calls compiled code: what it lends, and how many functions handed over were compiled of each as written. */
   lent?: Lent;
@@ -85,7 +126,7 @@ export const INSTANCES = 4;
 const worlds = new WeakMap<Kernel, World>();
 const worldOf = (k: Kernel): World => {
   let w = worlds.get(k);
-  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), claims: new Symbols(), tally: new Map(), runtimes: {}, instances: new WeakMap(), handed: { plain: new WeakMap(), fields: new WeakMap() } }));
+  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), claims: new Symbols(), tally: new Map(), fuel: new Fuel(), runtimes: {}, instances: new WeakMap(), handed: { plain: new WeakMap(), fields: new WeakMap() } }));
   return w;
 };
 const runtimeOf = (w: World, mode: Mode): Runtime => {
@@ -96,7 +137,7 @@ const runtimeOf = (w: World, mode: Mode): Runtime => {
   const spelling = (s: Sym): string => bytesText(new TextEncoder().encode(s.fqn));
   const property = (s: Sym): string => `$${w.symbols.number(s)}`;
   const properties = { has: (s: Sym) => w.symbols.has(s), get: property };
-  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, tally: w.tally }));
+  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, tally: w.tally, fuel: w.fuel }));
 };
 
 /** The compiled functions in one way of holding an integer, on the runtime of their kernel. */
@@ -354,9 +395,12 @@ const versionsOf = (w: World, fn: Fn, handed: boolean): ((fields: boolean) => Ve
     return v;
   };
 };
-type Outcome<T> = { readonly value: T; readonly by: Mode } | { readonly needs: Lazy } | { readonly why: string };
-/** Runs a version in each way of holding an integer it takes, and the one for fields where a value carries some. */
-function answered<T>(w: World, versions: (fields: boolean) => Version | string, run: (made: Made, funcs: readonly Func[]) => T): Outcome<T> {
+type Outcome<T> = { readonly value: T; readonly by: Mode } | { readonly needs: Lazy } | { readonly why: string } | { readonly spent: true; readonly by: Mode };
+/**
+ * Runs a version in each way of holding an integer it takes, and the one for fields where a value carries some.
+ * Each run may take this many steps. Those of a run that answers nothing are only told to the machine.
+ */
+function answered<T>(w: World, versions: (fields: boolean) => Version | string, steps: number, run: (made: Made, funcs: readonly Func[]) => T): Outcome<T> {
   let version = versions(false);
   for (let mode: Mode = "numbers"; ; ) {
     if (typeof version === "string") return { why: version };
@@ -366,10 +410,16 @@ function answered<T>(w: World, versions: (fields: boolean) => Version | string, 
       w.tally.clear();
       made.reads.rests.clear();
       made.reads.functions.clear();
+      w.fuel.start(steps);
       const value = run(made, version.funcs);
-      if (w.lent !== undefined && !told(w, w.lent, made)) return { why: "it may rest on an assumption, a sample or a limit" };
+      if (w.lent !== undefined && !told(w, w.lent, made)) {
+        w.lent.wasted(w.fuel.used);
+        return { why: "it may rest on an assumption, a sample or a limit" };
+      }
       return { value, by: mode };
     } catch (e) {
+      if (e === SPENT) return { spent: true, by: mode };
+      w.lent?.wasted(w.fuel.used);
       if (e === INEXACT) mode = "bigint";
       else if (e === CARRIES) version = versions(true);
       else if (e === REFUSE) return { why: "it refuses, or was given what compiled code does not take" };
@@ -411,7 +461,7 @@ function told(w: World, lent: Lent, made: Made): boolean {
     if (plain) usual.set(made, known);
   }
   if (known.rests === undefined) return false;
-  lent.answered(w.tally.size === 0 ? [] : [...w.tally].map(([n, times]) => [w.claims.all[n] as Expr, times] as const), known.rests);
+  lent.answered(w.tally.size === 0 ? [] : [...w.tally].map(([n, times]) => [w.claims.all[n] as Expr, times] as const), known.rests, w.fuel.used - 1);
   return true;
 }
 
@@ -421,16 +471,17 @@ export const lend = (k: Kernel, lent: Lent): void => {
 };
 /**
  * A function as the machine calls it, with arguments that may not be worked out: it gives the answer, or an
- * argument, or a part of one, that it needs, or why the machine must evaluate the call. A string is why it is
+ * argument, or a part of one, that it needs, or why the machine must evaluate the call, or that its steps ran out. A string is why it is
  * not compiled.
  */
-export function entry(k: Kernel, fn: Fn, lent: Lent): ((args: readonly V[]) => Outcome<V>) | string {
+export function entry(k: Kernel, fn: Fn, lent: Lent): ((args: readonly V[], steps: number) => Outcome<V>) | string {
   const w = worldOf(k);
   const versions = versionsOf(w, fn, true);
   const first = versions(false);
   if (typeof first === "string") return first;
   const to: Asked = { k, structure: lent.structure };
-  return (args) => answered(w, versions, (m) => given(to, m.value.code(...args.map((a) => waiting(a, m.mode, m))), "any", m) as unknown as V);
+  // The machine has counted the call itself, so entering the function is free.
+  return (args, steps) => answered(w, versions, steps + 1, (m) => given(to, m.value.code(...args.map((a) => waiting(a, m.mode, m))), "any", m) as unknown as V);
 }
 
 export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
@@ -446,8 +497,9 @@ export function compile(k: Kernel, f: Value): Compiled | NotCompiled {
 
   const call = (args: readonly Value[], limits?: Limits): Answer => {
     const r: Outcome<Value> = args.length !== params.length ? { why: "the number of arguments" }
-      : answered(w, versions, (m, funcs) => given({ k }, m.run(...args.map((a, i) => taken(a as unknown as V, funcs[0].params[i], m.mode, m))), funcs[0].result, m));
+      : answered(w, versions, limits?.steps ?? Infinity, (m, funcs) => given({ k }, m.run(...args.map((a, i) => taken(a as unknown as V, funcs[0].params[i], m.mode, m))), funcs[0].result, m));
     if ("value" in r) return { value: r.value, refuted: false, ended: "complete", by: r.by };
+    if ("spent" in r) return { value: k.expression(f, [...args]), refuted: false, ended: "limit", by: r.by };
     const on = k.evaluate(k.expression(f, [...args]), limits);
     return { value: k.current(on.value), refuted: on.refuted, ended: on.ended, by: "machine", why: "why" in r ? r.why : "it was given what is not worked out" };
   };

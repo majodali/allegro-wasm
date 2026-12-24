@@ -37,14 +37,14 @@ Node 22, after `npm ci`.
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
 1 to 4 of the plan are done. The machine can now call compiled code itself, as the kernel variant `compiled`
-(`compile/enter.ts`); `machine` stays the default. 88 of 88 tests pass, and every corpus and `m4` program does
+(`compile/enter.ts`); `machine` stays the default. 96 of 96 tests pass, and every corpus and `m4` program does
 what it states on the new variant. Whole programs run about 20 to 200 times faster where compiled code can answer
 the outermost calls, and no faster where recursion is too deep for the host's stack.
 
-Claims are counted there as on the machine, and the tests compare them.
+Claims are counted there as on the machine, and a budget of steps ends compiled code too. The tests compare both.
+Without a budget, a program that does not end runs on.
 
-**Agreed, in this order** (`compile/MACHINE.md`): a step budget, then a measured policy for when to enter.
-Until the budget is there, a program that does not end runs on.
+**Agreed next** (`compile/MACHINE.md`): a measured policy for when to enter.
 
 **Proposed after that, not yet agreed:**
 

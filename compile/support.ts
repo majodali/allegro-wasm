@@ -98,18 +98,42 @@ export function claimsDiffer(alone: Claims, calling: Claims): string[] {
   }
   return wrong;
 }
-/** Runs something, and gives the claims of all this kernel evaluates in it. How many wait is left out: `specialize`, run before in the same kernel, leaves some that do. */
-export function claimsOf<T>(k: Kernel, what: () => T): { is: T; claims: Claims } {
+/** Counts the steps of all this kernel evaluates from now on. */
+export function stepsOf(k: Kernel): { steps: number } {
+  const sum = { steps: 0 };
+  const to = k as { evaluate: Kernel["evaluate"]; advance: Kernel["advance"]; fill: Kernel["fill"] };
+  const { evaluate, advance, fill } = to;
+  to.evaluate = (...given) => {
+    const r = evaluate.apply(k, given);
+    sum.steps += r.steps;
+    return r;
+  };
+  to.advance = (...given) => {
+    const r = advance.apply(k, given);
+    sum.steps += r.steps;
+    return r;
+  };
+  to.fill = (...given) => {
+    const r = fill.apply(k, given);
+    sum.steps += r.steps;
+    return r;
+  };
+  return sum;
+}
+/** Runs something, and gives the claims of all this kernel evaluates in it, and the steps. How many wait is left out: `specialize`, run before in the same kernel, leaves some that do. */
+export function claimsOf<T>(k: Kernel, what: () => T): { is: T; claims: Claims; steps: number } {
+  let steps = 0;
   const claims: ClaimRecord[] = [];
   const to = k as { evaluate: Kernel["evaluate"] };
   const evaluate = to.evaluate;
   to.evaluate = (...given) => {
     const r = evaluate.apply(k, given);
+    steps += r.steps;
     claims.push(...r.claims.map((c) => ({ ...c, waiting: 0 })));
     return r;
   };
   try {
-    return { is: what(), claims };
+    return { is: what(), claims, steps };
   } finally {
     to.evaluate = evaluate;
   }
@@ -133,7 +157,7 @@ export function subject(text: string) {
   };
   /** Runs it all ways, and gives how the compiled one answered. */
   const same = (name: string, c: Compiled, args: readonly Host[], slow = true, f: Value = here.get(name)!): string => {
-    const { is: want, claims } = claimsOf(k, () => evaluated(k, f, args));
+    const { is: want, claims, steps } = claimsOf(k, () => evaluated(k, f, args));
     const a = c.call(args.map((x) => value(k, x)), STEPS);
     const at = `${name}(${args.map((x) => (typeof x === "object" ? "{...}" : Object.is(x, -0) ? "-0" : String(x))).join(", ")}) by ${a.by}`;
     assert.equal(shown(k, a.value, a.refuted), want, `${at}, against the machine`);
@@ -142,6 +166,8 @@ export function subject(text: string) {
       const called = claimsOf(calling, () => evaluated(calling, inside.get(name)!, args));
       assert.equal(called.is, want, `${at}: the machine calling compiled code against the machine`);
       assert.deepEqual(claimsDiffer(claims, called.claims), [], at);
+      // Where it is refuted, an argument may have been worked out that the machine, met by the refutation first, leaves.
+      if (!want.includes("refuted")) assert.ok(called.steps <= steps, `${at}: ${called.steps} steps, and ${steps} on the machine alone`);
     }
     // The reference kernel evaluates on the host's stack, and is slow: it is left out of the larger cases.
     if (slow) assert.equal(evaluated(ref, there.get(name)!, args), want, `${at}: the reference against the machine`);

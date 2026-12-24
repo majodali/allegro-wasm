@@ -10,6 +10,9 @@
 export type Mode = "numbers" | "bigint";
 
 const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, tally } = HOST;
+// The steps left (Fuel, in index.ts). Work on bits costs one for each 64, as on the machine.
+const FUEL = HOST.fuel;
+function charge(bits) { if (bits >= 64) FUEL.spend(Math.floor(bits / 64)); }
 function X() { throw INEXACT; }
 function R() { throw REFUSE; }
 // Counts a claim that holds, by its number.
@@ -59,7 +62,9 @@ function added(o, k, v) {
   if (k instanceof List && k.length === 0) {
     if (!(o instanceof List)) R();
     // The entry goes at the end of the same items where nothing has been added there yet.
-    const items = o.items.length === o.length ? o.items : o.items.slice(0, o.length);
+    const shares = o.items.length === o.length;
+    if (!shares) charge(o.length);
+    const items = shares ? o.items : o.items.slice(0, o.length);
     items.push(v);
     return new List(items);
   }
@@ -112,9 +117,21 @@ function toText(x) {
   return t;
 }
 
+function sameText(a, b) {
+  if (a.length === b.length) charge(a.length * 8);
+  return a === b;
+}
+// The host lays a joined text out when it is read, as the machine does, which charges it then. Here that cannot
+// be seen, so a long one is charged when it is joined: a step for each 64 bytes of the shorter part. That is
+// little for a text that grows at its end, and stops one that is doubled again and again.
+function join(a, b) {
+  const t = a + b;
+  if (t.length > 1024) charge(Math.min(a.length, b.length));
+  return t;
+}
 function same(a, b) {
   const [s, t] = [typeof a, typeof b];
-  if (s !== "object" && s === t) return a === b;
+  if (s !== "object" && s === t) return s === "string" ? sameText(a, b) : a === b;
   if (a instanceof Sym && b instanceof Sym) return a === b;
   if ((s === "object" && !(a instanceof Float)) || (t === "object" && !(b instanceof Float))) return R();
   // Both are bits, held in two ways or as two floats: equal only where both are 64 bits, and those the same.

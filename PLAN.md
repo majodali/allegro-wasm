@@ -10,7 +10,7 @@
 - **Code base:** copy only what we need from Allegro, pinned at `e3f8088e`. Start from `next/kernel` and `next/prims`. Allegro stays untouched.
 - **First scope:** pure functions, no cells, arguments that can be fully evaluated eagerly.
 - **Goals:** the specialized parser and typed programs.
-- **Step counts:** ignored until the system works. Until then compiled code has no budget, so test runs need a time limit.
+- **Step counts:** ignored until the system worked. Compiled code now keeps to a budget, counting fewer steps than the machine (`compile/MACHINE.md`).
 - **Worker:** later, for large functions only.
 
 ## Proposed: JavaScript first, Wasm where it pays
@@ -38,11 +38,11 @@
    - **Functions that read the one around them (done):** what they read is handed over as more parameters. This alone moves no `m4` call off the machine; fields and functions as arguments and answers are still in the way.
    - **Values that carry fields (done):** for fields no primitive hands on, as the standard language's two are. `m4` now has 446 of 838 calls answered by compiled code. In all the other 392 an argument holds a function that is read, so functions as arguments come next.
    - **Functions handed over (done):** a function given as an argument or in a structure is compiled when first called, on one runtime shared by all code compiled for the kernel, and goes back as itself. `m4`: all 838 calls answered by compiled code. Not yet: a primitive handed over, and a function made in compiled code given back.
-   - **The machine calls compiled code (in progress; design in `compile/MACHINE.md`):** the hand-over is built, as a kernel variant of its own, and counts claims as the machine does. Step budgets and a measured policy for when to enter are next.
+   - **The machine calls compiled code (in progress; design in `compile/MACHINE.md`):** the hand-over is built, as a kernel variant of its own, counts claims as the machine does, and keeps to a step budget. A measured policy for when to enter is next.
 5. **Wasm decision:** profile the result; add Wasm only for functions where integer or byte work dominates.
 
 ## To discuss later: lazy arguments, effects and cells
 - **Lazy arguments:** pass a memoized thunk where eager evaluation is not safe.
 - **Effects:** first let the machine perform them and call compiled pure parts between them.
 - **Cells:** where compiled code must wait, emit a generator that yields the cell. The machine's frames are already generators, so this may fit; it costs speed, so only for functions that can wait.
-- **Also later:** budgets, observers, and caching so short programs do not get slower.
+- **Also later:** observers, and caching so short programs do not get slower.

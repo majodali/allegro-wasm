@@ -1,7 +1,7 @@
 # The machine calling compiled code
 
-**Status, 2026-12-24:** the user accepted the design. Step 1, the hand-over, and step 2, claims, are built (`enter.ts`,
-`enter.test.ts`, and the hook in `next/kernel/machine.ts`). Steps 3 to 5 are not.
+**Status, 2026-12-24:** the user accepted the design. The hand-over, claims and the step budget (steps 1 to 3)
+are built: `enter.ts`, `enter.test.ts`, and the hook in `next/kernel/machine.ts`. Steps 4 and 5 are not.
 
 ## Aim
 
@@ -57,15 +57,25 @@ later, and there may be no simple one. What is known:
 
 ## Steps
 
-Compiled code would count one step for each function entered and each turn of a loop, plus one for each 64 bits
-a text primitive handles, as the machine charges. When the budget is spent the evaluation ends at its limit.
+On the variant `compiled` a budget of steps ends compiled code too. Compiled code counts a step for each function
+entered and each turn of a loop, and the machine adds them to its own when the call is answered.
 
-- A count slowed the loop by 8%, 9% and 26% in three runs. For the parser and halving the change was within
-  the noise. The charge for texts was not measured.
-- The count is lower than the machine's, as the machine also counts each operation. A program that fits its
-  budget should still fit, provided no work is repeated. `enter.test.ts` checks this on every program it runs.
-- `Result.steps` would no longer match the machine's.
-- With no budget, an endless program runs for ever, as it does now.
+- **Fewer than on the machine**, which counts each operation: the loop of 100,000 turns takes 100,017 steps, and 500,019 on
+  the machine. So a program that fits its budget there fits it here. The tests check that no program and no function they
+  run takes more. The exception is a call that is refuted: it may take a step or two more, as compiled
+  code may ask for an argument that the machine, met by the refutation first, leaves.
+- **When the steps run out, the evaluation ends at its limit.** The machine does not try the call again. So a program
+  in which one part refuses and another does not end may end at its limit where the machine finds the refutation.
+- **Work that is not answered is not charged**, as the machine does it again and counts it: a call started again for an
+  argument, or given up. Once such steps are as many as the whole budget, compiled code is asked no more in that
+  evaluation. So the work done is at most about three times the budget.
+- **Work on bits.** Comparing texts of one length costs a step for each 64 bits, and copying a list one for each 64 entries, as on the
+  machine. The machine charges a joined text when it is read, which compiled code cannot see. So a text of more
+  than 1,024 bytes is charged when it is joined, a step for each 64 bytes of the shorter part. A long text that is
+  grown and read at each turn costs less than the work it is.
+- **What it costs in time:** about 5% on the bare loop, and nothing that shows for the parser, halving or whole programs.
+
+A host that calls compiled code itself may give it a budget too.
 
 ## Claims
 
@@ -89,7 +99,7 @@ with the same counts, outcomes and reasons as the machine. The tests compare the
 
 1. **Done:** the hand-over with rules 1 to 5, as a kernel variant of its own, `compiled`.
 2. **Done:** claims: counts, what they may rest on, and a corpus comparison that includes them.
-3. Steps and the budget. Until then a program that does not end runs on, whatever budget it is given.
+3. **Done:** steps and the budget.
 4. A measured policy for when to enter, including short programs.
 5. Checks: planted faults for the new parts, and `m4` with claims compared.
 

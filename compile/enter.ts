@@ -92,9 +92,9 @@ export const entering: Entering = (k, lent) => {
   kept.set(k, entered);
   lend(k, {
     ...lent,
-    answered: (claims, rests) => {
+    answered: (claims, rests, steps) => {
       for (const [, times] of claims) entered.claims += times;
-      lent.answered(claims, rests);
+      lent.answered(claims, rests, steps);
     },
   });
   const of = new WeakMap<Fn, { instances: number; answered: number; failed: number }>();
@@ -115,7 +115,13 @@ export const entering: Entering = (k, lent) => {
       else entered.compiled++;
     }
     if (typeof call === "string") return undefined;
-    const r = call(given);
+    const steps = lent.steps();
+    if (steps <= 0) {
+      count(entered.left, "no steps are left to it");
+      return undefined;
+    }
+    const r = call(given, steps);
+    if ("spent" in r) return lent.spent();
     if ("value" in r) {
       known.answered++;
       entered.answered++;

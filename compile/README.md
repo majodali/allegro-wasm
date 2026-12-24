@@ -86,8 +86,8 @@ being changed. Each function is compiled once for code that meets fields and onc
 
 ## Not yet
 
-- **No budget.** Compiled code counts no steps. A function that does not end runs on. So may one
-  the machine refuses: where one part refuses and another does not end, the order may differ.
+- **Without a budget a function that does not end runs on**, and so may one the machine refuses: where one part refuses
+  and another does not end, the order may differ. With one, that ends at its limit (`MACHINE.md`).
 - **Claims may be said to rest on more than they do.** On the variant `compiled` they are counted as the machine counts
   them, but what they rest on is one list for the whole call (`MACHINE.md`).
 - **No observer** is told of the claims compiled code decides, and the answer does not record them.
@@ -137,6 +137,10 @@ only cost time, and one leaves a name to be looked up later.
 Claims are compared too, with their counts, outcomes, reasons and what they rest on. Of 38 faults put into what
 counts them, 30 are caught. The other eight change no answer and no claim that was found: they are in safeguards, or in
 what other code does as well, or make the list of what a claim may rest on longer.
+
+Steps are compared as well: none of these programs or functions takes more than on the machine, unless it is refuted. Of 31
+faults put into what counts them, 28 are caught. The other three matter to budgets above 2^30 steps, to
+when compiled code is given up after calls that rest on a sample, and to a step for each constant.
 
 ## Measured
 

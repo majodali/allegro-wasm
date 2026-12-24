@@ -7,7 +7,7 @@ from the same commit, and list it here. Note here any copied file we change.
 **Changed here:** `next/kernel/machine.ts`, by `survey/b225.patch`: a value put off keeps the
 count of undecided conditions it was written under (Allegro's backlog item B-225). `machine.ts` can also hand
 a call to compiled code (`machineWith`, `Enter`, `entered`) and count the claims that decides (`Lent.answered`,
-and `decidedElsewhere` in `core.ts`), and `next/kernel/create.ts` gives that as a third variant, `compiled`.
+and `decidedElsewhere` in `core.ts`) and its steps, and `next/kernel/create.ts` gives that as a third variant, `compiled`.
 The variant `machine` is still the default and never hands a call over.
 `next/kernel/values.ts` and `next/kernel/core.ts`: the rule each metadata field is registered with is kept
 in `RULES`, for the compiler to read. The kernel itself does not use it.

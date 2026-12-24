@@ -14,7 +14,7 @@ import { createKernelOf } from "../next/kernel/create.js";
 import type { Kernel, Value } from "../next/kernel/interface.js";
 import { enteredBy } from "./enter.js";
 import { compile, HANDED } from "./index.js";
-import { claimsDiffer, exported, shown, specialize, STEPS } from "./support.js";
+import { claimsDiffer, exported, shown, specialize, stepsOf, STEPS } from "./support.js";
 
 /** `m4.sh` runs each program apart, and adds up the answers itself: CORPUS_PROGRAM is the end of a program's path. */
 const ONLY = process.env.CORPUS_PROGRAM;
@@ -101,13 +101,20 @@ test("every program of the corpus does what it states, run by the compiled kerne
   const other: string[] = [];
   for (const file of FILES) {
     const kernels: Kernel[] = [];
+    const [took, least]: { steps: number }[][] = [[], []];
     const run = await runProgram(text(file), file, readUnder(ROOT), () => {
       const k = createKernelOf("compiled");
       kernels.push(k);
+      took.push(stepsOf(k));
       return k;
     });
     assert.deepEqual(run.problems, [], file);
-    const alone = await runProgram(text(file), file, readUnder(ROOT), () => createKernelOf("machine"));
+    const alone = await runProgram(text(file), file, readUnder(ROOT), () => {
+      const k = createKernelOf("machine");
+      least.push(stepsOf(k));
+      return k;
+    });
+    took.forEach(({ steps }, i) => steps > least[i].steps && other.push(`${file}: ${steps} steps, and ${least[i].steps} on the machine alone`));
     for (const of of [(r: typeof run) => r.result?.claims, (r: typeof run) => r.result?.broader?.claims] as const) {
       claims += of(alone)?.length ?? 0;
       other.push(...claimsDiffer(of(alone) ?? [], of(run) ?? []).map((x) => `${file}: ${x}`));
