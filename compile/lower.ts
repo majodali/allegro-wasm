@@ -4,7 +4,7 @@
 // The scope now: pure functions over integers, floats, truths, texts, symbols, structures and
 // functions, and the metadata fields these carry. What a function reads of those around it is handed to it as more parameters. It reads the kernel's own classes, as the survey does.
 
-import type { Kernel, Value } from "../next/kernel/interface.js";
+import type { Kernel, Rest, Value } from "../next/kernel/interface.js";
 import { Bits, CellV, Decided, Expr, Fn, KernelPrim, Lazy, NameRef, Param, Prim, Quoted, Refuted, RULES, Struct, Sym, Writer, type V } from "../next/kernel/values.js";
 import { shipped } from "../next/prims/index.js";
 import { infer } from "./infer.js";
@@ -38,15 +38,24 @@ type Env =
 /** What tells one place to look names up from another. */
 const placeOf = (env: Env | undefined): object | undefined => (env !== undefined && "scope" in env && env.outer === undefined ? env.scope : env);
 
-/** What stands for a value, seen through. A value put off is left as it is where it must be read in its own scope. */
-const value = (v: V): V => {
+/** What rests on a primitive: one record for each. */
+const PRIMITIVE_RESTS = new Map<string, Rest>(shipped.map((p) => [p.hash, { kind: "primitive", hash: p.hash, name: p.name }] as const));
+
+/**
+ * What stands for a value, seen through. A value put off is left as it is where it must be read in its own scope.
+ * `rests` is told what the values passed through rested on.
+ */
+const seenThrough = (v: V, rests?: (r: Rest) => void): V => {
   for (;;) {
     if (v instanceof Lazy) {
       const x = v.value;
       if (!v.done && (x instanceof Expr || x instanceof Struct || x instanceof Fn || x instanceof Param || x instanceof Sym)) return v;
+      if (rests !== undefined) v.rests.forEach(rests);
       v = x;
+    } else if (v instanceof CellV && v.filled) {
+      if (v.source !== undefined) rests?.(v.source);
+      v = v.value as V;
     }
-    else if (v instanceof CellV && v.filled) v = v.value as V;
     else if (v instanceof Decided) throw new Unsupported("a value carries the outcome of a claim");
     else return v;
   }
@@ -64,11 +73,67 @@ export const droppedByAll = (field: Sym): boolean => {
 };
 
 /**
+ * True where evaluating a node may decide a claim. A function only held decides none, but where something met on the
+ * way calls a function worked out at a run, that may be any that is met.
+ */
+function decides(root: Node): boolean {
+  let [applies, held] = [false, false];
+  const met = new Set<object>();
+  const toRead: [Node | undefined, boolean][] = [[root, true]];
+  for (let next = toRead.pop(); next !== undefined; next = toRead.pop()) {
+    const [n, evaluated] = next;
+    if (n === undefined) continue;
+    const enter = (at: object, body: Node, called: boolean): void => {
+      // What is met as held first may be evaluated too: each is read once in each way.
+      const key = called ? at : heldKey(at);
+      if (met.has(key)) return;
+      met.add(key);
+      toRead.push([body, called]);
+    };
+    if (n.op === "claim") {
+      if (evaluated) return true;
+      held = true;
+    }
+    if (n.op === "apply" || n.op === "spread") applies ||= evaluated;
+    if (n.op === "call") enter(n.callee, n.callee.body, evaluated);
+    if (n.op === "constant") enter(n.func, n.func.body, evaluated);
+    if (n.op === "function") enter(n.func, n.func.body, false);
+    if (n.op === "bound") enter(n.binding, n.binding.value, evaluated);
+    for (const part of partsOf(n)) toRead.push([part, evaluated]);
+  }
+  return applies && held;
+}
+const heldKeys = new WeakMap<object, object>();
+const heldKey = (at: object): object => {
+  let key = heldKeys.get(at);
+  if (key === undefined) heldKeys.set(at, (key = {}));
+  return key;
+};
+/**
+ * A constant is evaluated once for all calls, and the claims it decides are no one call's. One the machine
+ * evaluates too is left to it. One written in a function is evaluated where it stands, at each call.
+ */
+function settleClaims(funcs: readonly Func[], inlined: readonly Node[]): void {
+  for (const f of funcs) {
+    if (!f.constant) continue;
+    if (!decides(f.body)) f.asked = undefined;
+    else if (f.asked === undefined) {
+      f.each = true;
+      f.source = undefined;
+    }
+  }
+  if (inlined.some(decides)) throw new Unsupported("a value put off decides a claim, and reads what is around it");
+}
+
+/**
  * The functions compiled together: the first is the one asked for. `fields`: they may be given values that carry
  * some. `handed`: the first is called as a function handed over, by code that hands what it may not need unevaluated.
+ * `counting`: the machine calls it, and counts the claims it decides.
  */
-export function lower(k: Kernel, root: Fn, fields = false, handed = false): readonly Func[] {
+export function lower(k: Kernel, root: Fn, fields = false, handed = false, counting = false): readonly Func[] {
   const funcs: Func[] = [];
+  const rests = new Set<object>();
+  const value = (v: V): V => seenThrough(v, (r) => void rests.add(r));
   /** One function of the kernel may stand in two places, and read other things in each. */
   const made = new Map<Fn, Map<object | undefined, Func>>();
   /** Where a function is called or made a value: what it reads of those around it is handed over there. */
@@ -113,11 +178,13 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
     }
     return undefined;
   };
-  const constantOf = (constants: Map<V, Node>, v: V, name: string, body: (f: Func) => Node, source?: V): Node => {
+  /** `asked`: what the machine evaluates to it once, for all that read it. Without that it is a value written in a function. */
+  const constantOf = (constants: Map<V, Node>, v: V, name: string, body: (f: Func) => Node, source?: V, asked?: V): Node => {
     let n = constants.get(v);
     if (n === undefined) {
       const f = new Func(funcs.length, name, 0, true);
       f.source = source;
+      if (counting) f.asked = asked;
       funcs.push(f);
       constants.set(v, (n = { op: "constant", func: f }));
       pending.push(() => { f.body = body(f); });
@@ -244,6 +311,12 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
     return n !== undefined && "tied" in n && (n.tied instanceof Prim || n.tied instanceof KernelPrim) ? n.tied : v;
   };
 
+  /** Values put off that read what is around them, and so are evaluated where they are read. */
+  const inlined: Node[] = [];
+  const readHere = (n: Node): Node => {
+    inlined.push(n);
+    return n;
+  };
   const node = (v0: V, env: Env | undefined, f: Func): Node => {
     if (++nodes > LARGEST) throw new Unsupported("it is too large");
     if (++depth > 1_000) throw new Unsupported("it is nested too deep");
@@ -276,13 +349,13 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
       // What no run changes is evaluated once for all that read it.
       const own = scopeOf(v, env);
       const read = (f: Func): Node => node(v.value, own, f);
-      return !(v.value instanceof Fn) && alone(v, env) ? constantOf(putOff, v, "a value put off", read) : read(f);
+      return !(v.value instanceof Fn) && alone(v, env) ? constantOf(putOff, v, "a value put off", read, undefined, v) : readHere(read(f));
     }
     if (v instanceof Refuted) return { op: "refuse" };
     if (v instanceof NameRef || v instanceof Sym) {
       const [n, name] = v instanceof Sym ? [named(v, env), v.fqn] : [tied(v.scope, v.sym), v.sym.fqn];
       if ("fn" in n) return asValue(n.fn, n.env, name, f);
-      if ("tied" in n) return constantOf(names, n.tied, name, (f) => node(n.tied, n.env, f), n.source);
+      if ("tied" in n) return constantOf(names, n.tied, name, (f) => node(n.tied, n.env, f), n.source, n.source);
       return f.reads({ owner: n.owner, from: worked(n) });
     }
     if (v instanceof Quoted) return { op: "symbol", symbol: v.inner };
@@ -303,6 +376,7 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
       const d = head.declaration;
       const name = d.purity === "pure" ? NAMES.get(d.hash) : undefined;
       if (d.purity !== "pure") throw new Unsupported(`it performs an effect: ${d.capability}.${d.part}`);
+      rests.add(PRIMITIVE_RESTS.get(d.hash) ?? d);
       if (name === undefined || PRIMITIVES[name] === undefined) throw new Unsupported(`the primitive ${d.name} is not compiled`);
       return v.args.length === d.arity ? { op: "prim", name, args: v.args.map(part) } : { op: "refuse" };
     }
@@ -328,7 +402,7 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
       if (op === "also") {
         const first = value(v.args[0]);
         const claims = first instanceof Expr && value(first.fn) instanceof KernelPrim && (value(first.fn) as KernelPrim).name === "claim" && first.args.length === 1;
-        return claims ? { op: "claim", args: [part(first.args[0]), part(v.args[1])] } : { op: "after", args: [part(first), part(v.args[1])] };
+        return claims ? { op: "claim", ...(counting ? { site: first } : {}), args: [part(first.args[0]), part(v.args[1])] } : { op: "after", args: [part(first), part(v.args[1])] };
       }
       if (op === "claim") throw new Unsupported("it uses the outcome of a claim as a value");
       if (op === "block") {
@@ -380,7 +454,9 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false): read
       }
     }
   }
+  if (counting) settleClaims(funcs, inlined);
   for (const f of funcs) f.fields = fields;
+  rests.forEach((r) => funcs[0].rests.add(r));
   infer(funcs);
   return funcs;
 }

@@ -803,14 +803,25 @@ export const createCore = () => {
     }
   };
 
+  /** What an earlier evaluation left of a claim is evaluated: it waits no more. */
+  const waitsNoMore = (from: Expr, site: Expr): void => {
+    if (!waitingClaims.has(from)) return;
+    waitingClaims.delete(from);
+    waitingAt.set(site, (waitingAt.get(site) ?? 1) - 1);
+  };
+  /** Records that compiled code decided a claim this often. `from` is as for `tallied`. */
+  const decidedElsewhere = (from: Expr, times: number, rests: readonly Rest[]): void => {
+    const site = from.site ?? from;
+    waitsNoMore(from, site);
+    const t = tallyOf(site);
+    t.decided += times;
+    for (const r of rests) t.rests.set(localKey(r), r);
+  };
   /** Records how one evaluation of a claim came out. `from` is what was evaluated: the claim, or what an earlier evaluation left of it. */
   const tallied = (from: Expr, result: V, rests: readonly Rest[]): V => {
     const site = from.site ?? from;
     if (observer !== undefined) tell(site, { kind: "claim", outcome: result instanceof Refuted ? "refuted" : result instanceof Decided ? result.outcome : "waiting" });
-    if (waitingClaims.has(from)) {
-      waitingClaims.delete(from);
-      waitingAt.set(site, (waitingAt.get(site) ?? 1) - 1);
-    }
+    waitsNoMore(from, site);
     // A claim that only receives a refutation met before is not refuted over again: each
     // refutation is counted once, where it arose or at the first claim it reached.
     if (result instanceof Refuted && counted.has(result)) return result;
@@ -1920,7 +1931,7 @@ export const createCore = () => {
     contentOf, enclosing, markAll, identityOf, declarationsFor, closedFor, claimKey, text, number,
     numberOf, bitList, partOf, sameBits, whole, packed, count64, countOf, textOf, data, failure, list, build, closed,
     restored, thenGroups, localKey, keep, writtenOf, asBody, tell, observed, pauseIs, toldSinceAsked, askForgotten, aheadIs, stepsAre, tallies, waitingAt, waitingClaims, counted, tallyOf,
-    tallied, claimRecords, supply, tie, close, capturedIn, substitute, heldByClaim, oneStep, sameInformation,
+    tallied, decidedElsewhere, claimRecords, supply, tie, close, capturedIn, substitute, heldByClaim, oneStep, sameInformation,
     truthOf, describe, closedTo, boundValue, describeWhole, withdrawnModules, withdrawnSites,
     fieldsExist, carriedBy, carrying, registered, written, ruled, asksRules,
     shared,

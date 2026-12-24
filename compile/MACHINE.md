@@ -1,7 +1,7 @@
 # The machine calling compiled code
 
-**Status, 2026-12-23:** the user accepted the design. Step 1, the hand-over, is built (`enter.ts`, `enter.test.ts`,
-and the hook in `next/kernel/machine.ts`). Steps 2 to 5 are not.
+**Status, 2026-12-24:** the user accepted the design. Step 1, the hand-over, and step 2, claims, are built (`enter.ts`,
+`enter.test.ts`, and the hook in `next/kernel/machine.ts`). Steps 3 to 5 are not.
 
 ## Aim
 
@@ -69,18 +69,26 @@ a text primitive handles, as the machine charges. When the budget is spent the e
 
 ## Claims
 
-A result lists how often each claim was decided, and what it rests on. The prototype loses this: halving
-reports 1 decided claim where the machine reports 8,193. The corpus did not notice, so its comparison must
-be extended to claims first.
+A result lists how often each claim was decided, and what it rests on. The variant `compiled` lists the same claims
+with the same counts, outcomes and reasons as the machine. The tests compare them on every corpus program, on every program of
+`enter.test.ts`, and on the functions of the other tests called through `same` (`claimsDiffer` in `support.ts`).
 
-Proposed: compiled code counts each claim it decides, and the machine adds the counts only if the call is
-answered. What a claim rests on would list every primitive the function *may* use, which can be more than it
-did use.
+- **Counts.** Compiled code counts each claim that holds, by where it is written. The machine adds the counts
+  only when the call is answered: a call that starts again, or is given up, leaves none.
+- **A value of the program that decides a claim is not evaluated in compiled code.** It is evaluated once for all, so its
+  claims would be lost with a call that is given up, or counted twice where the machine reads it too. The
+  machine works it out, as it does an argument. One written inside a function is evaluated at each call.
+- **What a claim rests on** is one list for the whole call, of what it *may* rest on (decision 3): every primitive in
+  the functions compiled together and in those handed over, and what the values read rested on. The answer rests on
+  the same list, for the machine's own claims.
+- **A call goes to the machine if that list holds an assumption, a sample or a limit.** Those make a claim weaker
+  than decided, or keep its evidence from being stored, and the list does not say which claims they reach. A program that takes much on
+  trust gains less from compiled code.
 
 ## Steps to build it
 
 1. **Done:** the hand-over with rules 1 to 5, as a kernel variant of its own, `compiled`.
-2. Claims: counts, what they rest on, and a corpus comparison that includes them.
+2. **Done:** claims: counts, what they may rest on, and a corpus comparison that includes them.
 3. Steps and the budget. Until then a program that does not end runs on, whatever budget it is given.
 4. A measured policy for when to enter, including short programs.
 5. Checks: planted faults for the new parts, and `m4` with claims compared.

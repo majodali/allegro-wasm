@@ -37,8 +37,8 @@ export type Node =
   | { readonly op: "write"; readonly field: object; readonly args: readonly [Node, Node] }
   /** What the first carries in the field the second names, or the third where it carries none. */
   | { readonly op: "carried"; readonly args: readonly [Node, Node, Node] }
-  /** The second, once the first is known to be true. */
-  | { readonly op: "claim"; readonly args: readonly [Node, Node] }
+  /** The second, once the first is known to be true. `site` is the claim, where claims are counted. */
+  | { readonly op: "claim"; readonly site?: object; readonly args: readonly [Node, Node] }
   /** The second, once the first has a value. */
   | { readonly op: "after"; readonly args: readonly [Node, Node] }
   /** After the arguments come a value for each of `callee.captures`. */
@@ -82,6 +82,12 @@ export class Func {
   resultCarries = false;
   /** For a constant: what the kernel evaluates to the same value, where that is known. */
   source: object | undefined = undefined;
+  /** For a constant: what the machine is asked for in its place, where evaluating it would decide claims. */
+  asked: object | undefined = undefined;
+  /** For a constant: true where it is evaluated at each use. */
+  each = false;
+  /** What an answer worked out by this function may rest on, but for what it is given. */
+  readonly rests = new Set<object>();
   constructor(readonly id: number, readonly name: string, readonly arity: number, /** True for a constant. */ readonly constant: boolean) {
     this.params = Array.from({ length: arity }, () => "any");
     this.strict = new Set(this.params.keys());

@@ -14,25 +14,26 @@ import { launch } from "../next/launch/launcher.js";
 import { output } from "../next/launch/output.js";
 import { shipped } from "../next/prims/index.js";
 import { enteredBy } from "./enter.js";
-import { exported, shown, STEPS, value } from "./support.js";
+import { claimsDiffer, exported, shown, STEPS, value } from "./support.js";
 
 async function ran(text: string, variant: string) {
   let k: Kernel | undefined;
-  const { lines, end } = await launch({
+  const { lines, end, ...rest } = await launch({
     createKernel: () => (k = createKernelOf(variant)),
     program: emitTimed(text).program,
     configuration: { ceiling: ["output"] },
     target: { capabilities: [output], primitives: shipped },
   });
   const { steps, ...how } = end as typeof end & { steps?: number };
-  return { did: { lines, how }, steps: steps ?? 0, entered: enteredBy(k!) };
+  return { did: { lines, how }, steps: steps ?? 0, entered: enteredBy(k!), claims: rest.result!.claims };
 }
 /** Runs a program on the machine alone and calling compiled code. It must do the same, in no more steps. */
 async function same(text: string) {
   const [alone, calling] = [await ran(text, "machine"), await ran(text, "compiled")];
   assert.deepEqual(calling.did, alone.did);
+  assert.deepEqual(claimsDiffer(alone.claims, calling.claims), []);
   assert.ok(calling.steps <= alone.steps, `${calling.steps} steps, and ${alone.steps} on the machine alone`);
-  return { ...calling.entered!, lines: alone.did.lines, end: alone.did.how, share: calling.steps / alone.steps };
+  return { ...calling.entered!, entered: calling.entered!, claims: alone.claims, lines: alone.did.lines, end: alone.did.how, share: calling.steps / alone.steps };
 }
 const program = (text: string): string => `capability output\n${text}\n`;
 
@@ -74,6 +75,64 @@ test("a refutation is told as the machine tells it", async () => {
     assert.equal(end.kind, "refuted", text);
     if (!text.includes("half")) assert.ok(answered >= 1, text);
   }
+});
+
+const POS = "pos(n) =>\n  claim(n > 0)\n  n\n";
+const SAY = "say(n) => output.write(int.text(n))\n";
+const CHECKED = "checked =\n  claim(2 > 1)\n  5\n";
+// `same` compares every claim, and what it rests on, with the machine's. The number is of those compiled code decided.
+for (const [what, text, decided] of [
+  ["in a loop", "pos(i, n) =>\n  claim(i <= n)\n  if i == n then i else pos(i + 1, n)\nsay(pos(1, 500))", 500],
+  ["in a call that starts again for an argument", `${POS}f(a, b) => pos(a) + b.x\ng(n) => {x: n + 1}\nsay(f(3, g(4)))\nsay(f(3 + 1, g(5)))`, 2],
+  ["in a call that starts again on whole integers", `${POS}f(a) => pos(a) * 9007199254740993 - 1\nsay(f(3))\nsay(f(5))`, 2],
+  ["in a call that compiled code gives up", `${POS}f(a, b) => pos(a) / b\nsay(f(3, 1))\nsay(f(3, 0))`, 2],
+  ["in an answer with an entry that nothing reads", `${POS}f(n) => {a: pos(n), b: pos(n + 1)}\nsay(f(3).a)`, 1],
+  ["in a function handed over", `${POS}twice(f, x) => f(f(x))\nsay(twice(pos, 3))\nsay(twice(x => pos(x) - 1, 9))`, 4],
+  ["in a value of the program, which the machine reads too", `${CHECKED}f(n) => n + checked\ng(n) => n * checked\nsay(f(1))\nsay(f(2))\nsay(g(3))\nsay(checked)`, 0],
+  ["in a value of the program that is not read", `${CHECKED}f(n) => if n > 0 then n else checked\nsay(f(1))`, 0],
+  ["in a value of the program read by a function handed over", `${CHECKED}add(n) => n + checked\ntwice(f, x) => f(f(x))\nsay(twice(add, 3))\nsay(twice(add, 4))`, 0],
+  ["in an entry of a value of the program", `${POS}T = {a: pos(3), b: pos(0 - 1)}\nf(n) => T.a + T.a + n\nsay(f(1))\nsay(f(2))\nsay(T.a)`, 1],
+  ["in a value written in a function, at each call", `${POS}f(n) => {a: pos(3), b: 2}.a + n\nsay(f(1))\nsay(f(2))`, 2],
+  ["in a name read twice", "f(n) =>\n  a =\n    claim(n > 0)\n    n * 2\n  if n > 5 then a + a else 1\nsay(f(3))\nsay(f(8))", 1],
+  ["in what a function made at a run reads", `${POS}mk(n) =>\n  a = pos(n)\n  (y => a + y)\nuse2(f) => f(1) + f(2)\nsay(use2(mk(3)))\ng = mk(6)\nsay(g(1))\nsay(use2(g))\nsay(g(2))`, 2],
+  ["of the machine, on what an answer rests on", "f(n) => n + 1\ng(n) => n * 3 / 2\nclaim(f(g(2)) == 4)\nclaim(f({a: g(4)}.a) == 7)\nx = f(4)\nclaim(x == 5)\nsay(x)", 0],
+  ["of the machine, on what a value of the program read before rests on", "six =\n  claim(2 * 3 > 1)\n  6\nf(n) => n + six\nsay(f(1))\nclaim(f(2) == 8)", 0],
+  ["in a value of the program that calls a function handed over", `${POS}twice(f, x) => f(f(x))\nx = twice(pos, 3)\nf(n) => n + x\nsay(f(1))\nsay(f(2))\nsay(x)`, 2],
+  ["in a name inside a value of the program", "ten =\n  a =\n    claim(2 > 1)\n    5\n  a + a\nf(n) => n + ten\nsay(f(1))\nsay(f(2))\nsay(ten)", 0],
+  ["in an argument that a function made at a run holds", `${POS}mk(a) => (y => a + y)\ng = mk(pos(3))\nsay(g(1))\nsay(g(2))`, 1],
+  ["where specializing left it to wait", "f(m, n) =>\n  claim(n > m)\n  n\ng = specialize(n => f(3, n), 1000)\nsay(g(7))\nsay(g(8))", 2],
+  ["on what its arguments rest on", "g(n) => n * 3 / 2\nf(n) =>\n  claim(n > 0)\n  n + 1\nx = g(4)\nsay(f(x))\nsay(f(g(6)))", 2],
+] as const) test(`a claim is counted as the machine counts it, ${what}`, async () => {
+  const s = await same(program(SAY + text));
+  assert.ok(s.answered >= 1);
+  assert.equal(s.entered.claims, decided);
+});
+
+test("a claim is no weaker for what its call may rest on, and no stronger for what it does", async () => {
+  const read = "f(n) => if n > 5 then n + x else n\ng(n) =>\n  claim(n + x > 0)\n  n\nsay(x)\nclaim(f(2) == 2)\nclaim(f(8) > 8)\nclaim(f(3) == 3)\nsay(g(1))";
+  const words = async (x: string): Promise<number[][]> => (await same(program(`${SAY}${x}\n${read}`))).claims.map((c) => [c.decided, c.sampled, c.assumed]);
+  const sampled = await words("x = if sample(n => n == n, [0, 1]) then 7 else 8");
+  assert.ok(sampled.some(([, n]) => n > 0) && sampled.some(([n]) => n > 0));
+  const assumed = await words("x =\n  assume(1 == 1)\n  7");
+  assert.ok(assumed.some(([, , n]) => n > 0) && assumed.some(([n]) => n > 0));
+  await words("spin(n) => spin(n + 1)\nx = count(attempt(spin(1), 1000))");
+});
+
+test("a claim rests on the capability a value came from, handed over or read by the function", async () => {
+  const text = `capability output\ncapability timer\nn <- timer.wait(1)\n${POS}reads(x) =>\n  claim(n > 0)\n  x\n${SAY}say(pos(n))\nsay(reads(5))\nsay(reads(6))\n// expect: 1\n// expect: 5\n// expect: 6\n// end: completed\n`;
+  let k: Kernel | undefined;
+  const run = (variant: string) => runProgram(text, "timed", readUnder(ROOT), () => (k = createKernelOf(variant)));
+  const [alone, calling] = [await run("machine"), await run("compiled")];
+  assert.deepEqual([alone.problems, calling.problems], [[], []]);
+  assert.deepEqual(claimsDiffer(alone.result!.claims, calling.result!.claims), []);
+  assert.ok(enteredBy(k!)!.claims >= 2);
+  assert.ok(alone.result!.claims.filter((c) => c.restsOn.some((r) => r.kind === "capability" && r.capability === "timer")).length >= 2);
+});
+
+test("a call that rests on a sample leaves the calls after it to compiled code", async () => {
+  const calls = [9, 2, 3, 4].map((n) => `claim(f(${n}, {v: x}) > 0)`).join("\n");
+  const s = await same(program(`x = if sample(n => n == n, [0, 1]) then 7 else 8\nf(n, a) => if n > 5 then n + a.v else n\n${SAY}say(x)\n${calls}`));
+  assert.deepEqual([s.left["it may rest on an assumption, a sample or a limit"], s.answered], [1, 5]);
 });
 
 test("effects keep the order the machine gives them", async () => {

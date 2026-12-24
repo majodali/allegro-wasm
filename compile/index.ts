@@ -8,11 +8,11 @@
 // structure worked out. The machine is not: an entry nothing has read may never end, or be refuted.
 //
 // Not yet: compiled code counts no steps, so no budget ends it, and it tells no observer of
-// the claims it decides, nor counts them.
+// the claims it decides. Called by the machine it counts them (`told`).
 
-import type { Kernel, Limits, Value } from "../next/kernel/interface.js";
+import type { Kernel, Limits, Rest, Value } from "../next/kernel/interface.js";
 import type { Lent } from "../next/kernel/machine.js";
-import { Bits, CellV, Fn, KernelPrim, Lazy, NameRef, Prim, Quoted, Struct, Sym, type V } from "../next/kernel/values.js";
+import { Bits, CellV, Fn, type Expr, KernelPrim, Lazy, NameRef, Prim, Quoted, Struct, Sym, type V } from "../next/kernel/values.js";
 import { emitJs, Symbols } from "./emit-js.js";
 import { Unsupported, type Func, type Kind } from "./ir.js";
 import { bytesText, droppedByAll, lower } from "./lower.js";
@@ -51,7 +51,7 @@ export const HANDED = "what it was handed is not compiled: ";
 
 interface Carried { readonly value: unknown; readonly name: Sym; readonly held: unknown; readonly rest: Carried | undefined; from: V | undefined }
 
-interface CodeValue { code: (...args: unknown[]) => unknown; readonly arity: number; from?: V }
+interface CodeValue { code: (...args: unknown[]) => unknown; readonly arity: number; from?: V; /** What it was compiled to, where it was handed over. */ made?: Made }
 /** The runtime (runtime-js.ts): the classes values are held in, and what reads them. */
 interface Runtime {
   readonly Thunk: new (f: () => unknown) => object;
@@ -71,6 +71,9 @@ interface Runtime {
 interface World {
   readonly k: Kernel;
   readonly symbols: Symbols;
+  /** The claims counted, numbered, and how often each held in the call now answered. */
+  readonly claims: Symbols;
+  readonly tally: Map<number, number>;
   readonly runtimes: Partial<Record<Mode, Runtime>>;
   /** Where the machine calls compiled code: what it lends, and how many functions handed over were compiled of each as written. */
   lent?: Lent;
@@ -82,7 +85,7 @@ export const INSTANCES = 4;
 const worlds = new WeakMap<Kernel, World>();
 const worldOf = (k: Kernel): World => {
   let w = worlds.get(k);
-  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), runtimes: {}, instances: new WeakMap(), handed: { plain: new WeakMap(), fields: new WeakMap() } }));
+  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), claims: new Symbols(), tally: new Map(), runtimes: {}, instances: new WeakMap(), handed: { plain: new WeakMap(), fields: new WeakMap() } }));
   return w;
 };
 const runtimeOf = (w: World, mode: Mode): Runtime => {
@@ -93,7 +96,7 @@ const runtimeOf = (w: World, mode: Mode): Runtime => {
   const spelling = (s: Sym): string => bytesText(new TextEncoder().encode(s.fqn));
   const property = (s: Sym): string => `$${w.symbols.number(s)}`;
   const properties = { has: (s: Sym) => w.symbols.has(s), get: property };
-  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed }));
+  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, tally: w.tally }));
 };
 
 /** The compiled functions in one way of holding an integer, on the runtime of their kernel. */
@@ -107,12 +110,23 @@ interface Made extends Runtime {
   readonly value: CodeValue;
   /** The property an entry with this key has. */
   readonly property: (s: Sym) => string;
+  /** What the call now answered read, and what the constants of this code have read. */
+  readonly reads: Reads;
+  readonly always: Reads;
 }
+/** What an answer rests on: of the values read, and the functions read, which rest on what they are compiled from. */
+interface Reads { readonly rests: Set<Rest>; readonly functions: Set<CodeValue> }
+const noReads = (): Reads => ({ rests: new Set(), functions: new Set() });
 const make = (w: World, funcs: readonly Func[], mode: Mode): Made => {
   const rt = runtimeOf(w, mode);
-  const { text, symbols, sources } = emitJs(funcs, mode, w.symbols);
-  const made = new Function("RT", "HOST", text)(rt, { constants: symbols, sources });
-  return { ...rt, ...made, world: w, mode, fields: funcs[0].fields, property: (s: Sym) => `$${w.symbols.number(s)}` };
+  const { text, symbols, sources } = emitJs(funcs, mode, w.symbols, w.claims);
+  const always = noReads();
+  for (const r of funcs[0].rests) always.rests.add(r as Rest);
+  const asked = (i: number): unknown => taken(funcs[i].asked as V, "any", mode, constant);
+  const made: Made = { ...rt, ...new Function("RT", "HOST", text)(rt, { constants: symbols, sources, asked }), world: w, mode, fields: funcs[0].fields, property: (s: Sym) => `$${w.symbols.number(s)}`, reads: noReads(), always };
+  /** What a constant reads is read for every call after. */
+  const constant: Made = { ...made, reads: always };
+  return made;
 };
 
 /**
@@ -127,12 +141,12 @@ function handedOver(fn: Fn, made: Made): CodeValue {
   if (at === undefined) by.set(fn, (at = {}));
   let c = at[mode];
   if (c === undefined) {
-    const it: CodeValue = (c = at[mode] = new made.Code((...args: unknown[]): unknown => (it.code = compiledFor(fn, made))(...args), fn.params.length));
+    const it: CodeValue = (c = at[mode] = new made.Code((...args: unknown[]): unknown => (it.code = compiledFor(fn, made, it))(...args), fn.params.length));
     it.from = fn;
   }
   return c;
 }
-function compiledFor(fn: Fn, made: Made): (...args: unknown[]) => unknown {
+function compiledFor(fn: Fn, made: Made, it: CodeValue): (...args: unknown[]) => unknown {
   const { lent, instances } = made.world;
   if (lent !== undefined) {
     const written = lent.writtenOf(fn);
@@ -143,7 +157,7 @@ function compiledFor(fn: Fn, made: Made): (...args: unknown[]) => unknown {
   }
   let funcs: readonly Func[];
   try {
-    funcs = lower(made.world.k, fn, made.fields, true);
+    funcs = lower(made.world.k, fn, made.fields, true, lent !== undefined);
   } catch (e) {
     if (!(e instanceof Unsupported)) throw e;
     const why = new NotHanded(e.message);
@@ -151,34 +165,41 @@ function compiledFor(fn: Fn, made: Made): (...args: unknown[]) => unknown {
   }
   // It meets fields, and what calls it may not: that is compiled again, for fields, and calls it again.
   if (funcs[0].fields && !made.fields) return () => { throw CARRIES; };
-  return make(made.world, funcs, made.mode).value.code;
+  it.made = make(made.world, funcs, made.mode);
+  return it.made.value.code;
 }
 
 /** What a name is bound to, where that is worked out. */
-const boundTo = (name: Sym, from: NameRef["scope"]): V | undefined => {
+const boundTo = (name: Sym, from: NameRef["scope"], rests?: Set<Rest>): V | undefined => {
   for (let s: typeof from | undefined = from; s !== undefined; s = s.parent) {
     const b = s.bindings.get(name);
-    if (b !== undefined) return b.memo;
+    if (b !== undefined) {
+      if (rests !== undefined && b.memo !== undefined) for (const r of b.rests) rests.add(r);
+      return b.memo;
+    }
   }
   return undefined;
 };
 /**
  * Through what stands for a value that is worked out, to the value; undefined where it is not. Nothing is
- * evaluated here. A type is written on a value as a name not yet looked up, so a name is.
+ * evaluated here. A type is written on a value as a name not yet looked up, so a name is. `rests` gets what it rests on.
  */
-const settled = (v: V): V | undefined => {
+const settled = (v: V, rests?: Set<Rest>): V | undefined => {
   for (;;) {
     if (v instanceof Lazy) {
       const x: V = v.value;
-      const to = v.done || x instanceof Bits || x instanceof Quoted ? x : x instanceof NameRef ? boundTo(x.sym, x.scope) : x instanceof Sym ? boundTo(x, v.scope) : undefined;
+      const to = v.done || x instanceof Bits || x instanceof Quoted ? x : x instanceof NameRef ? boundTo(x.sym, x.scope, rests) : x instanceof Sym ? boundTo(x, v.scope, rests) : undefined;
       if (to === undefined) return undefined;
+      if (rests !== undefined) for (const r of v.rests) rests.add(r);
       v = to;
     } else if (v instanceof NameRef) {
-      const to = boundTo(v.sym, v.scope);
+      const to = boundTo(v.sym, v.scope, rests);
       if (to === undefined) return undefined;
       v = to;
-    } else if (v instanceof CellV && v.filled) v = v.value as V;
-    else return v;
+    } else if (v instanceof CellV && v.filled) {
+      if (v.source !== undefined) rests?.add(v.source);
+      v = v.value as V;
+    } else return v;
   }
 };
 /** Thrown where a value is needed that is not worked out. */
@@ -208,7 +229,7 @@ function waiting(v: V, mode: Mode, made: Made): object {
 
 /** An argument as compiled code holds it, where it takes this kind. What is not of the kind is refused. */
 function taken(v0: V, kind: Kind, mode: Mode, made: Made): unknown {
-  const v = settled(v0);
+  const v = settled(v0, made.reads.rests);
   if (v === undefined) {
     const it = unsettled(v0);
     if (it !== undefined) throw new NotWorkedOut(it);
@@ -242,7 +263,11 @@ function contentTaken(v: V | undefined, kind: Kind, mode: Mode, made: Made): unk
   }
   if (kind !== "any") return refuse();
   if (v instanceof Quoted && v.inner instanceof Sym) return v.inner;
-  if (v instanceof Fn) return handedOver(v, made);
+  if (v instanceof Fn) {
+    const code = handedOver(v, made);
+    made.reads.functions.add(code);
+    return code;
+  }
   if (v instanceof Prim || v instanceof KernelPrim) throw new NotHanded("a primitive, as a value");
   if (v instanceof Struct) {
     // An entry is taken when it is read: one that is not worked out, or not taken, stands in the way of nothing else.
@@ -312,7 +337,7 @@ const versionsOf = (w: World, fn: Fn, handed: boolean): ((fields: boolean) => Ve
   const all = new Map<boolean, Version | string>();
   const compiled = (fields: boolean): Version | string => {
     try {
-      const funcs = lower(w.k, fn, fields, handed);
+      const funcs = lower(w.k, fn, fields, handed, w.lent !== undefined);
       return { funcs, made: { numbers: make(w, funcs, "numbers") } };
     } catch (e) {
       if (e instanceof Unsupported) return e.message;
@@ -336,7 +361,14 @@ function answered<T>(w: World, versions: (fields: boolean) => Version | string, 
   for (let mode: Mode = "numbers"; ; ) {
     if (typeof version === "string") return { why: version };
     try {
-      return { value: run((version.made[mode] ??= make(w, version.funcs, mode)), version.funcs), by: mode };
+      const made = (version.made[mode] ??= make(w, version.funcs, mode));
+      // What an earlier run came to that was not answered is nothing's.
+      w.tally.clear();
+      made.reads.rests.clear();
+      made.reads.functions.clear();
+      const value = run(made, version.funcs);
+      if (w.lent !== undefined && !told(w, w.lent, made)) return { why: "it may rest on an assumption, a sample or a limit" };
+      return { value, by: mode };
     } catch (e) {
       if (e === INEXACT) mode = "bigint";
       else if (e === CARRIES) version = versions(true);
@@ -352,13 +384,48 @@ function answered<T>(w: World, versions: (fields: boolean) => Version | string, 
 }
 
 /**
+ * A claim that rests on an assumption or a sample is weaker than decided, and what rests on a limit is not kept.
+ * What is told here is what an answer may rest on, which would weaken claims that do not: only the machine can say which do.
+ */
+const weakens = (r: Rest): boolean => r.kind === "assumption" || r.kind === "limit" || (r.kind === "kernel" && r.sampled !== undefined);
+/** What a call may rest on; undefined where it must be the machine's. */
+function restsOf(made: Made): readonly Rest[] | undefined {
+  const rests = new Set<Rest>();
+  const met = new Set<Made>([made]);
+  for (const m of met) for (const reads of m === made ? [m.always, m.reads] : [m.always]) {
+    for (const r of reads.rests) rests.add(r);
+    for (const f of reads.functions) if (f.made !== undefined) met.add(f.made);
+  }
+  const all = [...rests];
+  return all.some(weakens) ? undefined : all;
+}
+/** That of calls that read nothing that rests on anything, for as long as the constants have read no more. */
+const usual = new WeakMap<Made, { readonly size: number; readonly rests: readonly Rest[] | undefined }>();
+/** Tells the machine the claims a call decided, and what its answer and they may rest on; or false where it must decide them. */
+function told(w: World, lent: Lent, made: Made): boolean {
+  const { reads, always } = made;
+  const plain = reads.rests.size === 0 && reads.functions.size === 0 && always.functions.size === 0;
+  let known = plain ? usual.get(made) : undefined;
+  if (known === undefined || known.size !== always.rests.size) {
+    known = { size: always.rests.size, rests: restsOf(made) };
+    if (plain) usual.set(made, known);
+  }
+  if (known.rests === undefined) return false;
+  lent.answered(w.tally.size === 0 ? [] : [...w.tally].map(([n, times]) => [w.claims.all[n] as Expr, times] as const), known.rests);
+  return true;
+}
+
+/** Code compiled for this kernel from now on is called by its machine. */
+export const lend = (k: Kernel, lent: Lent): void => {
+  worldOf(k).lent = lent;
+};
+/**
  * A function as the machine calls it, with arguments that may not be worked out: it gives the answer, or an
  * argument, or a part of one, that it needs, or why the machine must evaluate the call. A string is why it is
  * not compiled.
  */
 export function entry(k: Kernel, fn: Fn, lent: Lent): ((args: readonly V[]) => Outcome<V>) | string {
   const w = worldOf(k);
-  w.lent = lent;
   const versions = versionsOf(w, fn, true);
   const first = versions(false);
   if (typeof first === "string") return first;

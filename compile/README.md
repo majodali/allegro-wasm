@@ -88,7 +88,8 @@ being changed. Each function is compiled once for code that meets fields and onc
 
 - **No budget.** Compiled code counts no steps. A function that does not end runs on. So may one
   the machine refuses: where one part refuses and another does not end, the order may differ.
-- **Claims are not counted.** On the variant `compiled`, a claim compiled code decides is missing from the result.
+- **Claims may be said to rest on more than they do.** On the variant `compiled` they are counted as the machine counts
+  them, but what they rest on is one list for the whole call (`MACHINE.md`).
 - **No observer** is told of the claims compiled code decides, and the answer does not record them.
 
 ## Checked
@@ -132,6 +133,10 @@ The machine calling compiled code (`enter.test.ts`): every corpus program and th
 state on the variant `compiled`, and so does each function, written by hand or at random, that the other tests
 compare. Of 29 faults put into the hand-over, 23 are caught. The other six change no answer that was found: five
 only cost time, and one leaves a name to be looked up later.
+
+Claims are compared too, with their counts, outcomes, reasons and what they rest on. Of 38 faults put into what
+counts them, 30 are caught. The other eight change no answer and no claim that was found: they are in safeguards, or in
+what other code does as well, or make the list of what a claim may rest on longer.
 
 ## Measured
 

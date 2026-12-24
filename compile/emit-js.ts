@@ -91,10 +91,11 @@ export class Symbols {
 
 /** What the functions share: a number for each symbol and for each shape of structure. */
 class Shared {
+  /** The claims counted, numbered as the symbols are. */
   readonly read = new Set<number>();
   readonly shapes = new Map<string, readonly number[]>();
   readonly used = new Set<number>();
-  constructor(readonly symbols: Symbols) {}
+  constructor(readonly symbols: Symbols, readonly claims: Symbols) {}
   symbol(s: object): number {
     const i = this.symbols.number(s);
     this.used.add(i);
@@ -136,6 +137,8 @@ type Sink = "return" | Binding;
 
 function func(f: Func, mode: Mode, shared: Shared): string {
   const memo = new Map<Binding, Needs>();
+  /** What counts a claim that holds, where claims are counted. */
+  const counted = (site: object | undefined, put: (count: string) => string): string | undefined => (site === undefined ? undefined : put(`T(${shared.claims.number(site)})`));
   const reading = new Map<Binding, ReadonlySet<Binding>>();
   /** The bindings with a variable, those that may have a value already, and those with a function that evaluates them where first needed. */
   const variables = new Set<Binding>();
@@ -205,7 +208,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       }
       case "carried": return to(`((q = heldIn(${expr(n.args[0], "any", held)}, ${expr(n.args[1], "any", held)})) !== undefined ? q : ${expr(n.args[2], "any", held)})`, "any");
       case "if": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : ${expr(n.args[2], want, held)})`;
-      case "claim": return `(${expr(n.args[0], "bool", held)} ? ${expr(n.args[1], want, held)} : R())`;
+      case "claim": return `(${expr(n.args[0], "bool", held)} ? ${counted(n.site, (t) => `(${t}, ${expr(n.args[1], want, held)})`) ?? expr(n.args[1], want, held)} : R())`;
       case "after": return `(${expr(n.args[0], "any", held)}, ${expr(n.args[1], want, held)})`;
       case "call": return to(`f${n.callee.id}(${n.args.map((a, i) => handed(n.callee, i, a, held)).join(", ")})`, n.callee.result);
       case "apply": return to(`code(${bare(n.args[0], held)}, ${n.args.length - 1})(${n.args.slice(1).map((a) => put(a, held)).join(", ")})`, "any");
@@ -338,7 +341,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
   const last = (n: Node, held: Held, pad: string, sink: Sink): string => {
     if (n.op === "let") return last(n.body, held, pad, sink);
     if (n.op === "if") return `${pad}if (${expr(n.args[0], "bool", held)}) {\n${run(n.args[1], held, pad + "  ", sink)}${pad}} else {\n${run(n.args[2], held, pad + "  ", sink)}${pad}}\n`;
-    if (n.op === "claim") return `${pad}if (!${expr(n.args[0], "bool", held)}) R();\n${run(n.args[1], held, pad, sink)}`;
+    if (n.op === "claim") return `${pad}if (!${expr(n.args[0], "bool", held)}) R();\n${counted(n.site, (t) => `${pad}${t};\n`) ?? ""}${run(n.args[1], held, pad, sink)}`;
     if (n.op === "after") return `${pad}${expr(n.args[0], "any", held)};\n${run(n.args[1], held, pad, sink)}`;
     if (sink !== "return") return `${pad}v${sink.id} = ${expr(n, sink.kind, held)};\n`;
     if (n.op === "call" && n.callee === f) {
@@ -362,7 +365,10 @@ function func(f: Func, mode: Mode, shared: Shared): string {
     ...(variables.size > 0 ? [`    let ${[...variables].map((b) => `v${b.id}`).join(", ")};`] : []),
     [...later.values()].join("") + body.replaceAll("\0", own ? "a" : "p") + "  }",
     "}",
-    ...(f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = ${f.source !== undefined ? `from(f${f.id}(), sources[${f.id}])` : `f${f.id}()`}); }`] : []),
+    ...(f.asked !== undefined ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = asked(${f.id})); }`]
+      : f.each ? [`let c${f.id};\nfunction h${f.id}() { return f${f.id}(); }`]
+      : f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = ${f.source !== undefined ? `from(f${f.id}(), sources[${f.id}])` : `f${f.id}()`}); }`]
+      : []),
     ...(f.asValue && f.captures.length === 0 ? [`const m${f.id} = ${codeOf(f, [])};`] : []),
   ].join("\n");
 }
@@ -372,13 +378,14 @@ export interface Emitted {
   readonly text: string;
   /** HOST.constants: the symbols, numbered (Symbols). */
   readonly symbols: readonly object[];
+  /** HOST.asked gives what the machine has for a constant, by the number of its function. */
   /** HOST.sources: for each function that is a constant, what the kernel evaluates to the same value. */
   readonly sources: readonly (object | undefined)[];
 }
-/** `symbols`: how those already compiled on the same runtime number them. */
-export function emitJs(funcs: readonly Func[], mode: Mode, symbols = new Symbols()): Emitted {
-  const shared = new Shared(symbols);
+/** `symbols` and `claims`: how those already compiled on the same runtime number them. */
+export function emitJs(funcs: readonly Func[], mode: Mode, symbols = new Symbols(), claims = new Symbols()): Emitted {
+  const shared = new Shared(symbols, claims);
   const text = funcs.map((f) => func(f, mode, shared)).join("\n");
-  const head = `"use strict";\nconst { ${runtimeNames(mode).join(", ")} } = RT;\nconst { constants, sources } = HOST;\nlet q;\n`;
+  const head = `"use strict";\nconst { ${runtimeNames(mode).join(", ")} } = RT;\nconst { constants, sources, asked } = HOST;\nlet q;\n`;
   return { symbols: symbols.all, sources: funcs.map((f) => f.source), text: `${head}${shared.text()}\n${text}\nreturn { run: f0, value: ${codeOf(funcs[0], [])} };\n` };
 }

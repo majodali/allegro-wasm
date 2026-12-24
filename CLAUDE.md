@@ -33,16 +33,18 @@ Node 22, after `npm ci`.
 - For now a function is compiled and entered at its first call. When to enter needs measuring.
 - So far the user has approved each step, and each commit, before it was made.
 
-## Where it stands (2026-12-23)
+## Where it stands (2026-12-24)
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
 1 to 4 of the plan are done. The machine can now call compiled code itself, as the kernel variant `compiled`
-(`compile/enter.ts`); `machine` stays the default. 65 of 65 tests pass, and every corpus and `m4` program does
+(`compile/enter.ts`); `machine` stays the default. 88 of 88 tests pass, and every corpus and `m4` program does
 what it states on the new variant. Whole programs run about 20 to 200 times faster where compiled code can answer
 the outermost calls, and no faster where recursion is too deep for the host's stack.
 
-**Agreed, in this order** (`compile/MACHINE.md`): claims counted, then a step budget, then a measured policy for
-when to enter. Until the budget is there, a program that does not end runs on.
+Claims are counted there as on the machine, and the tests compare them.
+
+**Agreed, in this order** (`compile/MACHINE.md`): a step budget, then a measured policy for when to enter.
+Until the budget is there, a program that does not end runs on.
 
 **Proposed after that, not yet agreed:**
 

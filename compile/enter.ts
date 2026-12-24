@@ -9,7 +9,7 @@
 import type { Kernel } from "../next/kernel/interface.js";
 import { machineWith, Needed, type Entering } from "../next/kernel/machine.js";
 import { CellV, Expr, Fn, Lazy, NameRef, Param, Prim, Struct, Sym, type ScopeV, type V } from "../next/kernel/values.js";
-import { entry, INSTANCES } from "./index.js";
+import { entry, INSTANCES, lend } from "./index.js";
 
 /** How often one call may stop for an argument that is not worked out. Each time it starts again. */
 const TURNS = 200;
@@ -21,6 +21,8 @@ export interface Entered {
   /** Calls the machine asked about. */
   asked: number;
   answered: number;
+  /** Claims decided in the calls answered. */
+  claims: number;
   /** How often a call stopped for an argument that was not worked out. */
   needed: number;
   /** Functions compiled, and the time that took. */
@@ -86,8 +88,15 @@ const count = (to: Record<string, number>, what: string): void => {
 };
 
 export const entering: Entering = (k, lent) => {
-  const entered: Entered = { asked: 0, answered: 0, needed: 0, compiled: 0, ms: 0, not: {}, left: {} };
+  const entered: Entered = { asked: 0, answered: 0, claims: 0, needed: 0, compiled: 0, ms: 0, not: {}, left: {} };
   kept.set(k, entered);
+  lend(k, {
+    ...lent,
+    answered: (claims, rests) => {
+      for (const [, times] of claims) entered.claims += times;
+      lent.answered(claims, rests);
+    },
+  });
   const of = new WeakMap<Fn, { instances: number; answered: number; failed: number }>();
   const code = new WeakMap<Fn, ReturnType<typeof entry>>();
   return (fn: Fn, written: Fn, given: readonly V[], turn: number): V | Needed | undefined => {

@@ -214,6 +214,8 @@ export interface Lent {
   structure(entries: Struct["entries"]): Struct;
   /** The function as written that one was made from. */
   writtenOf(fn: Fn): Fn;
+  /** Counts the claims a call it answered decided, each as it was evaluated and how often, with what they and the answer may rest on. */
+  answered(claims: readonly (readonly [Expr, number])[], rests: readonly Rest[]): void;
 }
 export type Entering = (k: Kernel, lent: Lent) => Enter;
 export class Needed {
@@ -232,7 +234,7 @@ export const machineWith = (entering: Entering | undefined): Kernel => {
     contentOf, enclosing, markAll, identityOf, declarationsFor, closedFor, claimKey, text, number,
     numberOf, bitList, partOf, sameBits, whole, packed, count64, countOf, textOf, data, failure, list, build, closed,
     restored, thenGroups, localKey, keep, writtenOf, tallies, waitingAt, waitingClaims, counted, tallyOf,
-    tallied, claimRecords, supply, tie, close, capturedIn, substitute, heldByClaim, oneStep, sameInformation,
+    tallied, decidedElsewhere, claimRecords, supply, tie, close, capturedIn, substitute, heldByClaim, oneStep, sameInformation,
     fieldsExist, carriedBy, carrying, registered, written, ruled, asksRules,
     truthOf, describe, closedTo, boundValue, describeWhole, withdrawnModules, withdrawnSites, asBody, tell, observed, pauseIs, toldSinceAsked, askForgotten, aheadIs, stepsAre,
     shared,
@@ -4955,6 +4957,10 @@ export const machineWith = (entering: Entering | undefined): Kernel => {
   };
   enter = entering?.(kernel, {
     writtenOf,
+    answered: (claims, rests) => {
+      rests.forEach(rest);
+      for (const [claim, times] of claims) decidedElsewhere(claim, times, [{ kind: "kernel", variant: VARIANT }, ...rests]);
+    },
     structure: (entries) => {
       const s = new Struct(entries);
       built.add(s);

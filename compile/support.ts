@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { emitTimed } from "../next/corpus/speed/programs.js";
 import { createKernelOf } from "../next/kernel/create.js";
-import type { Kernel, Value } from "../next/kernel/interface.js";
+import type { ClaimRecord, Kernel, Rest, Value } from "../next/kernel/interface.js";
 import { load } from "../next/kernel/saved-program.js";
+import type { ClaimResult } from "../next/launch/launcher.js";
 import { shipped } from "../next/prims/index.js";
 import { compile, type Compiled } from "./index.js";
 
@@ -61,6 +62,59 @@ export function evaluated(k: Kernel, f: Value, args: readonly Host[]): string {
   return shown(k, k.current(r.value), r.refuted);
 }
 
+/**
+ * The claims of a run, to compare: each by where it is written, how often it came out each way, and why.
+ * What it rests on is compared apart: compiled code names what a claim may rest on, and so perhaps more.
+ */
+type Claims = readonly (ClaimRecord | ClaimResult)[];
+function claimed(claims: Claims) {
+  const of = new Map<string, { counts: number[]; reasons: Set<string>; rests: Set<string> }>();
+  for (const c of claims) {
+    const at = `${c.at?.source}:${c.at?.start.line}:${c.at?.start.column}`;
+    let to = of.get(at);
+    if (to === undefined) of.set(at, (to = { counts: [0, 0, 0, 0, 0, 0], reasons: new Set(), rests: new Set() }));
+    const { counts, reasons, rests } = to;
+    [c.decided, c.sampled, c.assumed, c.undecided, c.refuted].forEach((n, i) => (counts[i] += n));
+    // How many wait is a level, and the last one told holds.
+    counts[5] = c.waiting;
+    c.reasons.forEach((r) => reasons.add(r));
+    // The kernel's variant is another one, and it numbers what it holds in its own way.
+    for (const r of c.restsOn as readonly Rest[]) rests.add(r.kind === "kernel" ? `kernel ${r.sampled}` : r.kind === "primitive" ? `primitive ${r.name}` : r.kind === "assumption" ? `assumption ${r.by}` : r.kind === "capability" ? `capability ${r.capability}.${r.part}` : r.kind);
+  }
+  return of;
+}
+/** How the claims of a run that calls compiled code differ from the machine's: nothing where they do not. */
+export function claimsDiffer(alone: Claims, calling: Claims): string[] {
+  const [want, got] = [claimed(alone), claimed(calling)];
+  const wrong: string[] = [];
+  const told = (c: { counts: number[]; reasons: Set<string> } | undefined): string => (c === undefined ? "nothing" : `${c.counts.join(",")} ${[...c.reasons].sort().join("; ")}`);
+  for (const at of new Set([...want.keys(), ...got.keys()])) {
+    const [a, b] = [want.get(at), got.get(at)];
+    if (told(a) !== told(b)) wrong.push(`the claim at ${at}: ${told(b)}, and ${told(a)} on the machine alone`);
+    const missing = [...(a?.rests ?? [])].filter((r) => !b?.rests.has(r));
+    if (missing.length > 0) wrong.push(`the claim at ${at} does not rest on ${missing.join(", ")}`);
+    const weaker = [...(b?.rests ?? [])].filter((r) => /^(limit|assumption|kernel \d)/.test(r) && !a?.rests.has(r));
+    if (weaker.length > 0) wrong.push(`the claim at ${at} rests on ${weaker.join(", ")}, and not on the machine alone`);
+  }
+  return wrong;
+}
+/** Runs something, and gives the claims of all this kernel evaluates in it. How many wait is left out: `specialize`, run before in the same kernel, leaves some that do. */
+export function claimsOf<T>(k: Kernel, what: () => T): { is: T; claims: Claims } {
+  const claims: ClaimRecord[] = [];
+  const to = k as { evaluate: Kernel["evaluate"] };
+  const evaluate = to.evaluate;
+  to.evaluate = (...given) => {
+    const r = evaluate.apply(k, given);
+    claims.push(...r.claims.map((c) => ({ ...c, waiting: 0 })));
+    return r;
+  };
+  try {
+    return { is: what(), claims };
+  } finally {
+    to.evaluate = evaluate;
+  }
+}
+
 /** What `specialize` makes of a function, or undefined where it makes none within the steps. */
 export function specialize(k: Kernel, f: Value, steps = 20_000n): Value | undefined {
   const r = k.evaluate(k.expression(k.kernelPrimitive("specialize"), [f, value(k, steps)]), STEPS);
@@ -79,12 +133,16 @@ export function subject(text: string) {
   };
   /** Runs it all ways, and gives how the compiled one answered. */
   const same = (name: string, c: Compiled, args: readonly Host[], slow = true, f: Value = here.get(name)!): string => {
-    const want = evaluated(k, f, args);
+    const { is: want, claims } = claimsOf(k, () => evaluated(k, f, args));
     const a = c.call(args.map((x) => value(k, x)), STEPS);
     const at = `${name}(${args.map((x) => (typeof x === "object" ? "{...}" : Object.is(x, -0) ? "-0" : String(x))).join(", ")}) by ${a.by}`;
     assert.equal(shown(k, a.value, a.refuted), want, `${at}, against the machine`);
     // What `specialize` made is this kernel's own; the function as written may refuse where that answers.
-    if (f === here.get(name)) assert.equal(evaluated(calling, inside.get(name)!, args), want, `${at}: the machine calling compiled code against the machine`);
+    if (f === here.get(name)) {
+      const called = claimsOf(calling, () => evaluated(calling, inside.get(name)!, args));
+      assert.equal(called.is, want, `${at}: the machine calling compiled code against the machine`);
+      assert.deepEqual(claimsDiffer(claims, called.claims), [], at);
+    }
     // The reference kernel evaluates on the host's stack, and is slow: it is left out of the larger cases.
     if (slow) assert.equal(evaluated(ref, there.get(name)!, args), want, `${at}: the reference against the machine`);
     return a.by;

@@ -9,9 +9,14 @@
 
 export type Mode = "numbers" | "bigint";
 
-const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed } = HOST;
+const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, tally } = HOST;
 function X() { throw INEXACT; }
 function R() { throw REFUSE; }
+// Counts a claim that holds, by its number.
+function T(n) {
+  const c = tally.get(n);
+  tally.set(n, c === undefined ? 1 : c + 1);
+}
 
 // What is evaluated when first needed.
 class Thunk { constructor(f) { this.f = f; this.v = undefined; } }
