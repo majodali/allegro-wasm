@@ -219,6 +219,39 @@ test("a name not yet looked up is the one it is written as, and an answer is wor
   assert.equal(shown(p.k, name.value, name.refuted), `32:${Buffer.from("Mine").toString("hex")}`);
 });
 
+test("functions made in a body, one after another, write and read fields as on both kernels", () => {
+  const text = [
+    "writer(a) => (x) => write(x, a)",
+    "reader(a) => (x) => carried(x, `type, a)",
+    "adder(a) => (x) => x + a",
+    "export run(f, x) => f(x)",
+    "export runs(f, g, x) => g(f(x))",
+    // What asks is not compiled for fields, until what it is handed writes one.
+    "export kind_of(f, x) => kind(f(x))",
+  ].join("\n");
+  const told = [createKernelOf("machine"), createKernelOf("reference"), createCompiling(0)].map((k) => {
+    const m = exported(k, `${FIELDS}\n${text}\nexport writer_of(a) => writer(a)\nexport reader_of(a) => reader(a)\nexport adder_of(a) => adder(a)\n`);
+    shown(k, k.evaluate(k.expression(m.get("ready")!, []), STEPS).value, false);
+    const of = (name: string, ...args: Value[]): Value => k.expression(m.get(name)!, args);
+    const n = (i: number): Value => k.bits(Uint8Array.of(0, 0, 0, 0, 0, 0, 0, i));
+    const is = (v: Value): string => {
+      const r = k.evaluate(v, STEPS);
+      return shown(k, k.current(r.value), r.refuted);
+    };
+    // Each is made by the machine, and handed over. The first of each is compiled by itself, and the others as one.
+    return [1, 2, 3, 4, 5].flatMap((i) => [
+      is(of("run", of("adder_of", n(i)), n(7))),
+      is(of("run", of("writer_of", n(i)), n(7))),
+      is(of("kind_of", of("writer_of", n(i)), of("given", n(13)))),
+      is(of("runs", of("writer_of", n(i)), of("reader_of", n(9)), n(7))),
+      is(of("runs", of("adder_of", of("given", n(i))), of("reader_of", of("given", n(i + 1))), n(7))),
+      is(of("runs", of("writer_of", of("given", n(i))), of("adder_of", n(i)), n(7))),
+    ]);
+  });
+  assert.deepEqual(told[2], told[0]);
+  assert.deepEqual(told[1], told[0]);
+});
+
 test("a field with a rule that may hand it on is the machine's", () => {
   const p = program("export f(v) => follow(v, 1) + 1");
   const c = compile(p.k, p.here.get("f")!);

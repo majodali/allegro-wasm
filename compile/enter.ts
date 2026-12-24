@@ -10,7 +10,7 @@
 import type { Kernel } from "../next/kernel/interface.js";
 import { machineWith, Needed, type Entering } from "../next/kernel/machine.js";
 import { CellV, Expr, Fn, Lazy, NameRef, Param, Prim, Struct, Sym, type ScopeV, type V } from "../next/kernel/values.js";
-import { entry, INSTANCES, lend, TOO_DEEP } from "./index.js";
+import { ALONE, entry, INSTANCES, lend, TOO_DEEP } from "./index.js";
 
 /** How often one call may stop for an argument that is not worked out. Each time it starts again. */
 const TURNS = 200;
@@ -132,8 +132,9 @@ const count = (to: Record<string, number>, what: string): void => {
 
 /** What is known of a function as written. */
 interface Known {
-  /** How many made from it were compiled. */
+  /** How many made from it were compiled, each by itself, and whether all others are as one. */
   compiled: number;
+  shared: boolean;
   /** How many calls the machine evaluates before it is tried, or tried again. */
   waits: number;
   /** How many it was made to wait last, for a call that came to nothing; 0 once one is answered. */
@@ -161,7 +162,7 @@ export const enteringAfter = (after: number): Entering => (k, lent) => {
   const repeated = new WeakMap<readonly V[], number>();
   return (fn: Fn, written: Fn, given: readonly V[], turn: number): V | Needed | undefined => {
     let known = of.get(written);
-    if (known === undefined) of.set(written, (known = { compiled: 0, waits: after === 0 || mayLoop(fn) ? 0 : after, pause: 0 }));
+    if (known === undefined) of.set(written, (known = { compiled: 0, shared: false, waits: after === 0 || mayLoop(fn) ? 0 : after, pause: 0 }));
     const it = known;
     if (turn === 0) entered.asked++;
     // One that is to start again is held to it too: in a deep recursion all calls are open before the first fails.
@@ -176,12 +177,17 @@ export const enteringAfter = (after: number): Entering => (k, lent) => {
     let call = code.get(fn);
     if (call === undefined) {
       if (it.compiled >= INSTANCES) return undefined;
-      it.compiled++;
       const from = performance.now();
-      code.set(fn, (call = entry(k, fn, lent)));
+      const asOne = it.compiled < ALONE ? undefined : entry(k, fn, lent, false);
+      code.set(fn, (call = asOne ?? (entry(k, fn, lent, true) as Exclude<typeof asOne, undefined>)));
       entered.ms += performance.now() - from;
-      if (typeof call === "string") count(entered.not, call);
-      else entered.compiled++;
+      // All that are compiled as one count once.
+      if (asOne === undefined || !it.shared) {
+        if (asOne === undefined) it.compiled++;
+        else it.shared = true;
+        if (typeof call === "string") count(entered.not, call);
+        else entered.compiled++;
+      }
     }
     if (typeof call === "string") return undefined;
     const steps = lent.steps();

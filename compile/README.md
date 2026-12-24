@@ -17,6 +17,7 @@ else c.reason;                       // why it stays on the machine
 | `emit-js.ts` | from that form to JavaScript |
 | `runtime-js.ts` | what the JavaScript stands on, and how values are held |
 | `index.ts` | compiles and calls |
+| `instances.ts` | what the functions made in one body differ in, so that they are compiled once |
 | `enter.ts` | the kernel variant `compiled`: the machine, with compiled code answering the calls it can (`MACHINE.md`) |
 
 ## How a call is answered
@@ -147,6 +148,12 @@ When a function is entered, and what is kept from one call to the next: of 32 fa
 answer and no claim that was found: three only cost time or make a list longer, and four are in safeguards, for what
 is known in another way as well.
 
+Functions made in a body and compiled as one: of 27 faults, 15 are caught. Six of the others only cost time or change nothing, and six are in
+safeguards for what was not found to happen. Beside the tests, a throwaway script made 719 programs at random that make
+functions in a body and hand them about: compiled code answered about 50,000 of their calls, with the same lines and claims as the
+machine alone. 1,544 others, most of which refute, had the same lines and refutations too. In three of those, a claim that a refutation
+ended was counted another way: which one it reaches first may differ. That was so before.
+
 ## Measured
 
 `npm run bench`, 2026-12-20, Node 22, with nothing beside it: the second of two runs, which agree
@@ -189,3 +196,14 @@ on a cloud computer, 2026-12-24, before the policy for when to enter (`MACHINE.m
 The two runs differ by up to a quarter, and squares by half (117 and 60 ms). The machine took 5 to 30% longer in the run
 beside the column "before". Squares, letters and the sum are too deep for the host's stack: the machine makes the first
 calls, and how many decides the time.
+
+The same day, before functions made in a body were compiled as one (`MACHINE.md`) and after, the first of two runs, on programs that
+make them where the machine evaluates:
+
+| Program | Machine | Compiled code, before | Compiled code, now |
+|---|---|---|---|
+| 300 functions made, each called 200 times | 1,223 ms | 1,282 ms | 33 ms |
+| 300 functions made that call themselves 200 times | 689 ms | 796 ms | 55 ms |
+| 3,000 functions made and handed over | 110 ms | 133 ms | 123 ms |
+
+The machine's times are from the run beside the column "before". The other programs did not change by more than two runs differ.

@@ -38,7 +38,7 @@ Node 22, after `npm ci`.
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
 1 to 4 of the plan are done. The machine can now call compiled code itself, as the kernel variant `compiled`
-(`compile/enter.ts`); `machine` stays the default. 101 of 101 tests pass, and every corpus and `m4` program does
+(`compile/enter.ts`); `machine` stays the default. 106 of 106 tests pass, and every corpus and `m4` program does
 what it states on the new variant. Whole programs run about 20 to 200 times faster where compiled code can answer
 the outermost calls, and 1.3 to 4 times where recursion is too deep for the host's stack. Where it can only answer small
 calls they may be up to 40% slower.
@@ -46,7 +46,8 @@ calls they may be up to 40% slower.
 Claims are counted there as on the machine, and a budget of steps ends compiled code too. The tests compare both.
 Without a budget, a program that does not end runs on.
 
-All steps of `compile/MACHINE.md` are done.
+All steps of `compile/MACHINE.md` are done. Functions made in a body are compiled once for all that are made of one as
+written (`compile/instances.ts`).
 
 **Proposed next, not yet agreed:**
 
@@ -64,6 +65,8 @@ All steps of `compile/MACHINE.md` are done.
   step 3 (`compile/README.md`). Figures from two computers do not compare.
 - A few specialized random programs over fields, and one over data, are refused with "it reads a parameter
   of a function that is not in it". That is safe, as the machine answers, but the cause is not known.
+- Where a program is refuted, compiled code may count another claim as the one the refutation reached, or miss one.
+  Lines and reasons are the same. Seen in 3 of 1,544 random programs.
 - `specialize` may lose a refutation, in Allegro too (`survey/refusal.ts`).
 
 ## Worth knowing

@@ -14,6 +14,7 @@ import type { Kernel, Limits, Rest, Value } from "../next/kernel/interface.js";
 import type { Lent } from "../next/kernel/machine.js";
 import { Bits, CellV, Fn, type Expr, KernelPrim, Lazy, NameRef, Prim, Quoted, Struct, Sym, type V } from "../next/kernel/values.js";
 import { emitJs, Symbols } from "./emit-js.js";
+import { apart, type Shape } from "./instances.js";
 import { Unsupported, type Func, type Kind } from "./ir.js";
 import { bytesText, droppedByAll, lower } from "./lower.js";
 import { runtime, type Mode } from "./runtime-js.js";
@@ -90,7 +91,7 @@ export const HANDED = "what it was handed is not compiled: ";
 
 interface Carried { readonly value: unknown; readonly name: Sym; readonly held: unknown; readonly rest: Carried | undefined; from: V | undefined }
 
-interface CodeValue { code: (...args: unknown[]) => unknown; readonly arity: number; from?: V; /** What it was compiled to, where it was handed over. */ made?: Made }
+interface CodeValue { code: (...args: unknown[]) => unknown; readonly arity: number; from?: V; /** What it was compiled to, where it was handed over. */ made?: Made; /** What its own values rest on, where that is shared with others. */ reads?: Reads }
 /** The runtime (runtime-js.ts): the classes values are held in, and what reads them. */
 interface Runtime {
   readonly Thunk: new (f: () => unknown) => object;
@@ -119,16 +120,20 @@ interface World {
   /** Where the machine calls compiled code: what it lends, and how many functions handed over were compiled of each as written. */
   lent?: Lent;
   readonly instances: WeakMap<Fn, number>;
+  /** What the instances of a function made in a body are compiled as (instances.ts), by the function as written. */
+  readonly shapes: WeakMap<Fn, { readonly shape: Shape; readonly versions: (fields: boolean) => Version | string }>;
   /** The structures of the kernel compiled code has met, for each way of holding an integer, with fields or not. */
   readonly kept: Record<"plain" | "fields", Record<Mode, WeakMap<Struct, Kept>>>;
   readonly handed: Record<"plain" | "fields", WeakMap<Fn, Partial<Record<Mode, CodeValue>>>>;
 }
-/** A function made in a body is another one at each call of that body. The machine has so many of them compiled. */
+/** A function made in a body is another one at each call of that body. The first is compiled by itself, and those after it as one. */
+export const ALONE = 1;
+/** Where they cannot be compiled as one, so many of them are, each by itself, when the machine calls them. */
 export const INSTANCES = 4;
 const worlds = new WeakMap<Kernel, World>();
 const worldOf = (k: Kernel): World => {
   let w = worlds.get(k);
-  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), claims: new Symbols(), tally: new Map(), fuel: new Fuel(), runtimes: {}, instances: new WeakMap(), kept: { plain: { numbers: new WeakMap(), bigint: new WeakMap() }, fields: { numbers: new WeakMap(), bigint: new WeakMap() } }, handed: { plain: new WeakMap(), fields: new WeakMap() } }));
+  if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), claims: new Symbols(), tally: new Map(), fuel: new Fuel(), runtimes: {}, instances: new WeakMap(), shapes: new WeakMap(), kept: { plain: { numbers: new WeakMap(), bigint: new WeakMap() }, fields: { numbers: new WeakMap(), bigint: new WeakMap() } }, handed: { plain: new WeakMap(), fields: new WeakMap() } }));
   return w;
 };
 const runtimeOf = (w: World, mode: Mode): Runtime => {
@@ -151,6 +156,8 @@ interface Made extends Runtime {
   readonly run: (...args: unknown[]) => unknown;
   /** The first function as a value. */
   readonly value: CodeValue;
+  /** And as one made from what it is given for its last parameters: the instances of one written function. */
+  readonly closed: (...own: unknown[]) => CodeValue;
   /** The property an entry with this key has. */
   readonly property: (s: Sym) => string;
   /** What the call now answered read, and what the constants of this code have read. */
@@ -206,9 +213,9 @@ class Reads {
 }
 /** A structure as compiled code holds it, kept with the kernel's: made once, with the entries read in it so far. */
 interface Kept { readonly x: object; readonly reads: Reads }
-const make = (w: World, funcs: readonly Func[], mode: Mode): Made => {
+const make = (w: World, funcs: readonly Func[], mode: Mode, last = 0): Made => {
   const rt = runtimeOf(w, mode);
-  const { text, symbols, sources } = emitJs(funcs, mode, w.symbols, w.claims);
+  const { text, symbols, sources } = emitJs(funcs, mode, w.symbols, w.claims, last);
   const counting = w.lent !== undefined;
   const always = new Reads(false, counting);
   for (const r of funcs[0].rests) always.rests.add(r as Rest);
@@ -241,6 +248,20 @@ function compiledFor(fn: Fn, made: Made, it: CodeValue): (...args: unknown[]) =>
     const n = instances.get(written) ?? 0;
     // One function is compiled for each way of holding an integer, and for fields.
     if (n >= 4 * INSTANCES) return () => { throw new NotHanded("it is made anew at each call"); };
+    const shared = n >= ALONE ? instanceOf(made.world, fn, lent) : undefined;
+    if (shared !== undefined) {
+      const version = shared.versions(made.fields);
+      if (typeof version === "string") {
+        const why = new NotHanded(version);
+        return () => { throw why; };
+      }
+      if (version.funcs[0].fields && !made.fields) return () => { throw CARRIES; };
+      it.made = version.in(made.mode);
+      // Its own values are read once for all calls, as the entries of a structure are.
+      const reads = (it.reads = new Reads(true, true));
+      const at = it.made;
+      return at.closed(...shared.own.map((v) => waiting(v, at, reads))).code;
+    }
     instances.set(written, n + 1);
   }
   let funcs: readonly Func[];
@@ -255,6 +276,21 @@ function compiledFor(fn: Fn, made: Made, it: CodeValue): (...args: unknown[]) =>
   if (funcs[0].fields && !made.fields) return () => { throw CARRIES; };
   it.made = make(made.world, funcs, made.mode);
   return it.made.value.code;
+}
+
+/**
+ * An instance of a function made in a body, by what all of them are compiled as. Undefined where it is not one, or
+ * is not compiled so: where it differs in more than the values it was made with, or one is a primitive, which only a function
+ * compiled for it can call.
+ */
+function instanceOf(w: World, fn: Fn, lent: Lent): { readonly versions: (fields: boolean) => Version | string; readonly own: readonly V[] } | undefined {
+  const written = lent.writtenOf(fn);
+  if (written === fn || w.k.moduleOf(written as unknown as Value) !== undefined) return undefined;
+  let known = w.shapes.get(written);
+  const it = apart(written, fn, known?.shape);
+  if (it === undefined || it.own.some((v) => { const x = settled(v); return x instanceof Prim || x instanceof KernelPrim; })) return undefined;
+  if (known === undefined) w.shapes.set(written, (known = { shape: it.shape, versions: versionsOf(w, it.shape.fn, true, it.own.length) }));
+  return { versions: known.versions, own: it.own };
 }
 
 /** What a name is bound to, where that is worked out. */
@@ -458,15 +494,16 @@ function given(to: Asked, x: unknown, kind: Kind, made: Made): Value {
   return k.bits(bytes);
 }
 
-/** The functions compiled: for values that carry no fields, or for any. A string is why they are not. */
-interface Version { readonly funcs: readonly Func[]; readonly made: Partial<Record<Mode, Made>> }
-/** Each version, compiled when first asked for. */
-const versionsOf = (w: World, fn: Fn, handed: boolean): ((fields: boolean) => Version | string) => {
+/** The functions compiled: for values that carry no fields, or for any. A string is why they are not. `in`: for a way of holding an integer. */
+interface Version { readonly funcs: readonly Func[]; readonly in: (mode: Mode) => Made }
+/** Each version, compiled when first asked for. `last`: how many parameters at the end are what an instance has of its own. */
+const versionsOf = (w: World, fn: Fn, handed: boolean, last = 0): ((fields: boolean) => Version | string) => {
   const all = new Map<boolean, Version | string>();
   const compiled = (fields: boolean): Version | string => {
     try {
       const funcs = lower(w.k, fn, fields, handed, w.lent !== undefined);
-      return { funcs, made: { numbers: make(w, funcs, "numbers") } };
+      const made: Partial<Record<Mode, Made>> = { numbers: make(w, funcs, "numbers", last) };
+      return { funcs, in: (mode) => (made[mode] ??= make(w, funcs, mode, last)) };
     } catch (e) {
       if (e instanceof Unsupported) return e.message;
       // The compiler goes through a function on the host's stack, which it may not fit.
@@ -495,7 +532,7 @@ function answered<T>(w: World, versions: (fields: boolean) => Version | string, 
   for (let mode: Mode = "numbers"; ; ) {
     if (typeof version === "string") return { why: version };
     try {
-      const made = (version.made[mode] ??= make(w, version.funcs, mode));
+      const made = version.in(mode);
       // What an earlier run came to that was not answered is nothing's.
       w.tally.clear();
       made.reads.clear();
@@ -531,11 +568,13 @@ const weakens = (r: Rest): boolean => r.kind === "assumption" || r.kind === "lim
 /** What a call may rest on; undefined where it must be the machine's. */
 function restsOf(made: Made): readonly Rest[] | undefined {
   const rests = new Set<Rest>();
-  const met = new Set<Made>([made]);
-  for (const m of met) for (const reads of m === made ? [m.always, m.reads] : [m.always]) {
-    for (const x of [reads, ...reads.kept]) {
-      for (const r of x.now.rests) rests.add(r);
-      for (const f of x.now.functions) if (f.made !== undefined) met.add(f.made);
+  const met = new Set<Reads>([made.always, made.reads]);
+  for (const { now, kept } of met) {
+    for (const x of kept) met.add(x);
+    for (const r of now.rests) rests.add(r);
+    for (const f of now.functions) {
+      if (f.made !== undefined) met.add(f.made.always);
+      if (f.reads !== undefined) met.add(f.reads);
     }
   }
   const all = [...rests];
@@ -564,16 +603,19 @@ export const lend = (k: Kernel, lent: Lent): void => {
 /**
  * A function as the machine calls it, with arguments that may not be worked out: it gives the answer, or an
  * argument, or a part of one, that it needs, or why the machine must evaluate the call, or that its steps ran out. A string is why it is
- * not compiled.
+ * not compiled. `alone`: it is compiled by itself, and not as an instance of the function as written. Undefined where it is none.
  */
-export function entry(k: Kernel, fn: Fn, lent: Lent): ((args: readonly V[], steps: number) => Outcome<V>) | string {
+export function entry(k: Kernel, fn: Fn, lent: Lent, alone: boolean): ((args: readonly V[], steps: number) => Outcome<V>) | string | undefined {
   const w = worldOf(k);
-  const versions = versionsOf(w, fn, true);
+  const shared = alone ? undefined : instanceOf(w, fn, lent);
+  if (!alone && shared === undefined) return undefined;
+  const versions = shared?.versions ?? versionsOf(w, fn, true);
   const first = versions(false);
   if (typeof first === "string") return first;
   const to: Asked = { k, structure: lent.structure };
+  const codeIn = (m: Made): CodeValue["code"] => (shared === undefined ? m.value : m.closed(...shared.own.map((v) => waiting(v, m, m.reads)))).code;
   // The machine has counted the call itself, so entering the function is free.
-  return (args, steps) => answered(w, versions, steps + 1, (m) => given(to, m.value.code(...args.map((a) => waiting(a, m, m.reads))), "any", m) as unknown as V);
+  return (args, steps) => answered(w, versions, steps + 1, (m) => given(to, codeIn(m)(...args.map((a) => waiting(a, m, m.reads))), "any", m) as unknown as V);
 }
 
 export function compile(k: Kernel, f: Value): Compiled | NotCompiled {

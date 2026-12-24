@@ -74,10 +74,24 @@ the others), and handing over entries that are worked out as they are, not put o
 **What is left:**
 
 - A program in which compiled code can only answer small calls is somewhat slower than on the machine: up to 40% for letters in a
-  new process, where the host has not settled (in the bench, which leaves out the first run, it is faster); about a quarter for 3,000 functions made and handed over.
+  new process, where the host has not settled (in the bench, which leaves out the first run, it is faster), and
+  up to 17% for 3,000 functions made and handed over that each add once.
 - A short program in a new process may take 2 to 13 ms longer, for compiling.
-- A function made in a body is a new one at each call of that body. Four of each as written are compiled when the
-  machine calls them, and 16 when they are handed over. Compiling it once, with what it reads as parameters, would be better.
+
+### Functions made in a body
+
+A function made in a body is a new one at each call of that body. Before, four of each as written were compiled when the
+machine called them, and 16 when they were handed over, and all after them went to the machine. Now the first is
+compiled by itself, and all after it as one (`instances.ts`):
+
+- The machine makes one by putting the call's arguments in place of its parameters, and tying its names to the call's scope.
+  So it differs from the function as written in those places alone. What stands there becomes more parameters of one function,
+  which is compiled once. Each is handed its own, still put off where they are. The kernel is not changed for this.
+- What its own values rest on is kept with each, as with a structure. A claim in it is counted as the one written, as the machine does.
+- The first is compiled by itself, as many are made only once, and what is known of its values makes better code.
+- **Compiled each by itself, with the old limits:** one with a primitive among its own values, as compiled code takes none as a value.
+- **What it costs:** one of the block that calls itself by its name, or another function of the block, calls what it was handed, and not
+  a function known when it was compiled. That is slower than in the first, and far faster than the machine.
 
 ## Steps
 

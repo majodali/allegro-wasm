@@ -125,9 +125,19 @@ class Shared {
 
 /** A function as a value: whoever calls it hands over values of any kind, or what evaluates them. */
 function codeOf(f: Func, captured: readonly string[]): string {
+  const { own, args } = entered(f);
+  return `new Code((${own.join(", ")}) => ${as(`f${f.id}(${[...args, ...captured].join(", ")})`, f.result, "any")}, ${f.arity})`;
+}
+/** The same for a function that is given its last parameters, so many, when it is made a value. */
+function closedOver(f: Func, last: number): string {
+  const { own, args } = entered(f);
+  const arity = f.arity - last;
+  return `(${own.slice(arity).join(", ")}) => new Code((${own.slice(0, arity).join(", ")}) => ${as(`f${f.id}(${args.join(", ")})`, f.result, "any")}, ${arity})`;
+}
+function entered(f: Func): { readonly own: readonly string[]; readonly args: readonly string[] } {
   const own = Array.from({ length: f.arity }, (_, i) => `e${i}`);
   const args = own.map((e, i) => (f.lazy.has(i) ? e : as(f.params[i] !== "any" && f.carries.has(i) ? `U(F(${e}))` : `F(${e})`, "any", f.params[i])));
-  return `new Code((${own.join(", ")}) => ${as(`f${f.id}(${[...args, ...captured].join(", ")})`, f.result, "any")}, ${f.arity})`;
+  return { own, args };
 }
 
 type Held = ReadonlySet<Binding>;
@@ -381,7 +391,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
 }
 
 export interface Emitted {
-  /** The text of a function body that takes RT, the runtime (runtime-js.ts), and HOST. It gives the first of the functions, as it is called and as a value. */
+  /** The text of a function body that takes RT, the runtime (runtime-js.ts), and HOST. It gives the first of the functions, as it is called, as a value, and as what makes a value of it from its last parameters. */
   readonly text: string;
   /** HOST.constants: the symbols, numbered (Symbols). */
   readonly symbols: readonly object[];
@@ -389,10 +399,10 @@ export interface Emitted {
   /** HOST.sources: for each function that is a constant, what the kernel evaluates to the same value. */
   readonly sources: readonly (object | undefined)[];
 }
-/** `symbols` and `claims`: how those already compiled on the same runtime number them. */
-export function emitJs(funcs: readonly Func[], mode: Mode, symbols = new Symbols(), claims = new Symbols()): Emitted {
+/** `symbols` and `claims`: how those already compiled on the same runtime number them. `last`: how many parameters `closed` takes. */
+export function emitJs(funcs: readonly Func[], mode: Mode, symbols = new Symbols(), claims = new Symbols(), last = 0): Emitted {
   const shared = new Shared(symbols, claims);
   const text = funcs.map((f) => func(f, mode, shared)).join("\n");
   const head = `"use strict";\nconst { ${runtimeNames(mode).join(", ")} } = RT;\nconst { constants, sources, asked } = HOST;\nlet q;\n`;
-  return { symbols: symbols.all, sources: funcs.map((f) => f.source), text: `${head}${shared.text()}\n${text}\nreturn { run: f0, value: ${codeOf(funcs[0], [])} };\n` };
+  return { symbols: symbols.all, sources: funcs.map((f) => f.source), text: `${head}${shared.text()}\n${text}\nreturn { run: f0, value: ${codeOf(funcs[0], [])}, closed: ${closedOver(funcs[0], last)} };\n` };
 }

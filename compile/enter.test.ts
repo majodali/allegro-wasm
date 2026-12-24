@@ -414,13 +414,74 @@ test("a host that listens is told every call, and a slice still pauses", () => {
   assert.equal(k.evaluate(k.expression(spin, [value(k, 1n)]), { slice: 500 }).ended, "paused");
 });
 
-test("a function made anew at each turn is compiled a few times, and no more", async () => {
+/** Each turn makes a function, and hands it over or calls it. It prints at each, so the machine makes the turns. */
+const turns = (body: string, n = 12): string => program(`${SAY}twice(f, x) => f(f(x))\nnine = id(attempted(2) * 9)\nattempted(n) => count(attempt([1, n], 1000)) - 1\nid(x) => x\ngo(i) =>\n${body.split("\n").map((l) => `  ${l}`).join("\n")}\n  if i == 0 then 0 else go(i - 1)\ngo(${n})`);
+const ANEW = "what it was handed is not compiled: it is made anew at each call";
+
+test("a function made anew at each turn is compiled by itself once, and then as one with those after it", async () => {
   const go = (turn: string) => same(program(`twice(f, x) => f(f(x))\ngo(i, acc) => if i == 0 then say(acc) else go(i - 1, ${turn})\nsay(n) => output.write(int.text(n))\ngo(300, 0)`));
   const called = await go("((x) => x + i)(acc)");
-  assert.deepEqual([called.lines, called.compiled <= 8], [["45150"], true]);
+  assert.deepEqual([called.lines, called.compiled <= 5, called.answered >= 299], [["45150"], true, true]);
   const handed = await go("twice((x) => x + i, acc)");
-  assert.deepEqual([handed.lines, handed.left["what it was handed is not compiled: it is made anew at each call"] >= 3], [["90300"], true]);
-  assert.ok(handed.answered < 100);
+  assert.deepEqual([handed.lines, handed.compiled <= 5, handed.answered >= 299, handed.left[ANEW]], [["90300"], true, true, undefined]);
+});
+
+test("what is made in a body reads its own values, whatever they are and whichever were made before it", async () => {
+  // `asked`: how many turns, of 13, are surely answered.
+  for (const [what, body, least = 12] of [
+    ["a parameter", "say(twice((x) => x * i + 1, 3))"],
+    ["two, one of them twice", "f(a, b) => (x) => x * a + b * a\nsay(twice(f(i, i * 2), 3))"],
+    ["a function", "h(g) => (x) => g(x) + 1\nsay(twice(h((x) => x * i), 3))"],
+    ["a structure", "h(t) => (x) => x * t.a + get(t.l, 1)\nsay(twice(h({a: i, l: [0, i + 1]}), 3))"],
+    ["a name of the block", "k = i * i + 1\nsay(twice((x) => x + k, 3))"],
+    ["a function of the block, that calls itself", "add(n, acc) => if n == 0 then acc else add(n - 1, acc + i)\nsay(add(5, 0))\nsay(twice((x) => add(3, x), 1))"],
+    ["two of the block that call each other", "a(n) => if n < 1 then i else b(n - 1) + 1\nb(n) => if n < 1 then 0 - i else a(n - 1) + 2\nsay(a(7))\nsay(b(8))"],
+    ["a name hidden inside it", "k = i + 1\nh(x) =>\n  m = x + k\n  g(k) => k * m\n  g(x) + k\nsay(twice(h, 2))"],
+    ["one made in one made there", "h(a) => (x) => twice((y) => y * a + i, x)\nsay(twice(h(i + 1), 1))"],
+    ["integers above 2^53", "h(n) => (x) => x + n * n\nsay(twice(h(if i % 2 == 0 then i else 3000000000 + i), 1))"],
+    ["what is not of one kind", "h(v) => (x) => if i % 2 == 0 then x + v else bits.length(v) + x\nsay(twice(h(if i % 2 == 0 then i else \"abc\"), 1))"],
+    ["what is never read may not end", "spin(n) => spin(n + 1)\nh(v) => (x) => if x < 0 then v else x + i\nsay(twice(h(spin(1)), 1))"],
+    ["what it made is a structure of its own", "h(a) => (x) => {n: x.n + a, w: {i: a}}\nf(g) => twice(g, {n: 1}).n\nsay(f(h(i)))"],
+  ] as [string, string, number?][]) {
+    const s = await same(turns(body));
+    assert.equal(s.end.kind, "completed", what);
+    assert.ok(s.answered >= least, `${what}: ${s.answered} ${JSON.stringify(s.left)}`);
+    assert.equal(s.left[ANEW], undefined, what);
+    // Only what makes the function, whose answer is one made there.
+    assert.ok((s.left["it refuses, or was given what compiled code does not take"] ?? 0) <= 4, what);
+  }
+  // One of them refutes: the machine says which, and why.
+  const refuted = await same(turns("say(twice((x) => x / (i - 4) + 1, 90))"));
+  assert.equal(refuted.lines.length, 8);
+});
+
+test("a claim rests on what the function handed to it has of its own, whichever call read it first", async () => {
+  // The first turn makes the one that is compiled by itself. It has neither: claims are told by place, for all turns.
+  const own = await same(turns("h(v) => (x) => if x > 5 then v + x else x\nf = h(if i % 3 == 1 then nine else i)\nsay(twice(f, 1))\nclaim(twice(f, 2) == 2)\nclaim(twice(f, 9) > 0)\nclaim(twice(f, 8) > 0)\nclaim(twice(f, 2) == 2)"));
+  assert.ok(own.answered >= 30);
+  const fn = await same(turns("h(g) => (x) => if x > 5 then g(x) else x\nf = h(if i % 2 == 1 then (x) => x / 2 else (x) => x + 1)\nsay(twice(f, 2))\nclaim(twice(f, 2) == 2)\nclaim(twice(f, 9) > 0)"));
+  assert.ok(fn.answered >= 20);
+  const held = await same(turns("h(v) => (x) => v.a + x\nT = {f: h({a: nine + i}), b: 1}\nuse_it(t, x) => if x > 5 then t.f(x) else t.b\nclaim(use_it(T, 1) == 1)\nclaim(use_it(T, 9) > 0)\nclaim(use_it(T, 9) > 0)"));
+  assert.ok(held.answered >= 30);
+  // One that rests on a sample leaves those after it to compiled code.
+  const sampled = await same(turns("h(v) => (x) => if x > 5 then v + x else x\nf = h(if i == 9 then (if sample(n => n == n, [0, 1]) then 7 else 8) else i)\nclaim(twice(f, 9) > 0)"));
+  assert.ok(sampled.answered >= 10);
+});
+
+test("a claim written in a function made in a body is counted once for all that are made of it", async () => {
+  const s = await same(turns("f(x) =>\n  claim(x > 0 - i)\n  x + i\nsay(twice(f, 3))\nsay(twice((x) => id(f(x)), 4))", 30));
+  assert.equal(s.claims.find((c) => c.decided === 124)?.refuted, 0);
+  assert.ok(s.claims.length === 4 && s.answered >= 60 && s.left[ANEW] === undefined, JSON.stringify(s.left));
+});
+
+test("a function made with a primitive is compiled by itself, a few times and no more", async () => {
+  const few = await same(turns("h(p) => (x) => p(x, i)\nsay(twice(h(int.add), 3))", 8));
+  assert.ok(few.answered >= 8);
+  const many = await same(turns("h(p) => (x) => p(x, i)\nsay(twice(h(int.add), 3))", 40));
+  assert.ok(many.left[ANEW] >= 1 && many.compiled < 40, JSON.stringify(many.left));
+  // Called by the machine itself.
+  const called = await same(turns("h(p) => (x) => p(x, i)\nf = h(int.add)\nsay(f(3))", 40));
+  assert.ok(called.answered >= 4 && called.compiled < 12, `${called.compiled}`);
 });
 
 test("calls that wait for a call inside them are no failures", async () => {
