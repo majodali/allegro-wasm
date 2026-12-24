@@ -55,6 +55,9 @@ const programs = {
   "parser, 64 terms": withInput(read(`${SPEED_DIR}/parser.alg`), flatInput(64)),
   "typed halving, 8,192": withSizes(typed, { squares: 1, letters: 1, halving: 8192 }),
   "typed squares, 2,048": withSizes(typed, { squares: 2048, letters: 1, halving: 1 }),
+  "typed letters, 2,048": withSizes(typed, { squares: 1, letters: 2048, halving: 1 }),
+  "a sum 30,000 calls deep": "capability output\nsum(n) => if n == 0 then 0 else n + sum(n - 1)\noutput.write(int.text(sum(30000)))\n",
+  "3,000 terms of an endless stream": "capability output\nfrom(n) => {head: n, tail: from(n + 1)}\nat(s, i) => if i == 0 then s.head else at(s.tail, i - 1)\noutput.write(int.text(at(from(1), 3000)))\n",
   "four short lines": "capability output\nf(x) => x * 3 + 1\ng(i, n) => if i > n then 0 else 1 + g(i + 1, n)\noutput.write(int.text(f(1)))\noutput.write(int.text(g(1, 10)))\n",
   "3,000 functions made and handed over": "capability output\ntwice(f, x) => f(f(x))\ngo(i, acc) => if i == 0 then say(acc) else go(i - 1, twice((x) => x + i, acc))\nsay(n) => output.write(int.text(n))\ngo(3000, 0)\n",
 };

@@ -8,6 +8,7 @@ import type { ClaimRecord, Kernel, Rest, Value } from "../next/kernel/interface.
 import { load } from "../next/kernel/saved-program.js";
 import type { ClaimResult } from "../next/launch/launcher.js";
 import { shipped } from "../next/prims/index.js";
+import { createCompiling } from "./enter.js";
 import { compile, type Compiled } from "./index.js";
 
 export const STEPS = { steps: 50_000_000 };
@@ -148,7 +149,7 @@ export function specialize(k: Kernel, f: Value, steps = 20_000n): Value | undefi
 
 /** A text in the kernels, and a function of it compiled. */
 export function subject(text: string) {
-  const [k, ref, calling] = [createKernelOf("machine"), createKernelOf("reference"), createKernelOf("compiled")];
+  const [k, ref, calling] = [createKernelOf("machine"), createKernelOf("reference"), createCompiling(0)];
   const [here, there, inside] = [exported(k, text), exported(ref, text), exported(calling, text)];
   const compiled = (name: string): Compiled => {
     const c = compile(k, here.get(name)!);

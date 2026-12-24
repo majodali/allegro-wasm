@@ -185,6 +185,7 @@ function floatText(x) { return x !== x ? "nan" : x === Infinity ? "inf" : x === 
 function seen(x) { return x instanceof Thunk ? x.v : x; }
 function ifSeen(c, a, b) { return c === true ? a : c === false ? b : undefined; }
 function sameSeen(a, b) { return typeof a !== "object" && typeof a === typeof b && a !== undefined ? a === b : undefined; }
+function joinSeen(a, b) { return typeof a === "string" && typeof b === "string" && a.length + b.length <= 1024 ? a + b : undefined; }
 function floatSeen(a, b, f) { return a instanceof Float && b instanceof Float ? f(a.x, b.x) : undefined; }
 `;
 

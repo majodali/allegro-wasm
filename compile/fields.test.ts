@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createKernelOf } from "../next/kernel/create.js";
 import type { Kernel, Value } from "../next/kernel/interface.js";
+import { createCompiling } from "./enter.js";
 import { compile } from "./index.js";
 import { chance, exported, shown, specialize, STEPS } from "./support.js";
 
@@ -29,7 +30,7 @@ const GIVEN = 15;
 
 /** A text after the fields, in the kernels, with the fields registered. */
 function program(text: string) {
-  const [k, ref, calling] = [createKernelOf("machine"), createKernelOf("reference"), createKernelOf("compiled")];
+  const [k, ref, calling] = [createKernelOf("machine"), createKernelOf("reference"), createCompiling(0)];
   const [here, there, inside] = [k, ref, calling].map((x) => {
     const m = exported(x, `${FIELDS}\n${text}\n`);
     // A field is known once it is registered, which its writer's first use does.

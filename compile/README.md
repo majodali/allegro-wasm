@@ -59,7 +59,8 @@ else c.reason;                       // why it stays on the machine
 
 ## Left to the machine
 
-- **Deep recursion.** The host's stack is about 1 MB. `spell` over 4,096 letters does not fit.
+- **Deep recursion.** The host's stack is about 1 MB. `spell` over 4,096 letters does not fit. On the variant `compiled`
+  the machine makes the first calls, and compiled code answers one that does fit.
 - **What refuses**, so that the machine gives the reason.
 - **An answer that holds a function made in compiled code**, and a part of a text that is not whole bytes.
   A function that was handed over goes back as itself.
@@ -142,6 +143,10 @@ Steps are compared as well: none of these programs or functions takes more than 
 faults put into what counts them, 28 are caught. The other three matter to budgets above 2^30 steps, to
 when compiled code is given up after calls that rest on a sample, and to a step for each constant.
 
+When a function is entered, and what is kept from one call to the next: of 32 faults, 25 are caught. The other seven change no
+answer and no claim that was found: three only cost time or make a list longer, and four are in safeguards, for what
+is known in another way as well.
+
 ## Measured
 
 `npm run bench`, 2026-12-20, Node 22, with nothing beside it: the second of two runs, which agree
@@ -167,15 +172,20 @@ took 7.3, 7.4 and 7.8 ms, less than one round differs from the next. With `symbo
 and the primitives on texts added, the parser took the same time as at `062dba0`.
 
 Whole programs through the launcher, from making the kernel to the last line, compiling included. `npm run bench`
-on the same cloud computer, 2026-12-23, the second of two runs:
+on a cloud computer, 2026-12-24, before the policy for when to enter (`MACHINE.md`) and with it, the last of two runs:
 
-| Program | Machine | Machine calling compiled code |
-|---|---|---|
-| loop, 100,000 turns | 883 ms | 4.5 ms |
-| parser, 64 terms | 1,085 ms | 52 ms |
-| typed halving, 8,192 | 739 ms | 35 ms |
-| typed squares, 2,048 | 193 ms | 222 ms |
-| four short lines | 5.7 ms | 4.2 ms (3.8 and 4.2 ms the first time) |
-| 3,000 functions made and handed over | 71 ms | 86 ms |
+| Program | Machine | Compiled code, before | Compiled code, now |
+|---|---|---|---|
+| loop, 100,000 turns | 1,340 ms | 5.5 ms | 6.4 ms |
+| parser, 64 terms | 1,516 ms | 61 ms | 67 ms |
+| typed halving, 8,192 | 1,147 ms | 64 ms | 52 ms |
+| typed squares, 2,048 | 261 ms | 409 ms | 60 ms |
+| typed letters, 2,048 | 180 ms | 235 ms | 140 ms |
+| a sum 30,000 calls deep | 410 ms | 456 ms | 320 ms |
+| 3,000 terms of an endless stream | 67 ms | 325 ms | 76 ms |
+| four short lines | 4.8 ms | 7.6 ms | 5.6 ms |
+| 3,000 functions made and handed over | 99 ms | 134 ms | 125 ms |
 
-Squares is too deep for the host's stack, so compiled code answers only small parts of it.
+The two runs differ by up to a quarter, and squares by half (117 and 60 ms). The machine took 5 to 30% longer in the run
+beside the column "before". Squares, letters and the sum are too deep for the host's stack: the machine makes the first
+calls, and how many decides the time.

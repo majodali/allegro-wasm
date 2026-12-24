@@ -13,14 +13,17 @@ import { Lazy, Struct, type V } from "../next/kernel/values.js";
 import { launch } from "../next/launch/launcher.js";
 import { output } from "../next/launch/output.js";
 import { shipped } from "../next/prims/index.js";
-import { enteredBy } from "./enter.js";
+import { createCompiling, enteredBy } from "./enter.js";
 import { compile } from "./index.js";
 import { claimsDiffer, exported, shown, STEPS, value } from "./support.js";
+
+/** Every function is compiled at its first call here, so that the hand-over is tried in as many places as may be. */
+const kernelOf = (variant: string): Kernel => (variant === "compiled" ? createCompiling(0) : createKernelOf(variant));
 
 async function ran(text: string, variant: string, budget?: number) {
   let k: Kernel | undefined;
   const { lines, end, ...rest } = await launch({
-    createKernel: () => (k = createKernelOf(variant)),
+    createKernel: () => (k = kernelOf(variant)),
     program: emitTimed(text).program,
     configuration: { ceiling: ["output"], ...(budget === undefined ? {} : { steps: budget }) },
     target: { capabilities: [output], primitives: shipped },
@@ -48,9 +51,9 @@ test("the speed programs are answered by compiled code, and no work is done twic
   const halving = await same(withSizes(typed, { squares: 1, letters: 1, halving: 1024 }));
   assert.ok(halving.share < 0.35);
   assert.deepEqual(Object.keys(halving.left).sort(), ["an argument it needs may perform an effect or wait", "its answer has an entry put off"]);
-  // Too deep for the host's stack: compiled code answers parts of it. It is tried a few times, and no more.
+  // Too deep for the host's stack: the machine makes the first calls, and compiled code answers one of those after.
   const squares = await same(withSizes(typed, { squares: 2048, letters: 1, halving: 1 }));
-  assert.ok(squares.left["the host's stack ran out"] <= 3);
+  assert.ok(squares.left["the host's stack ran out"] <= 40 && squares.share < 0.5, `${squares.share}`);
 });
 
 test("what nothing reads is not worked out", async () => {
@@ -123,7 +126,7 @@ test("a claim is no weaker for what its call may rest on, and no stronger for wh
 test("a claim rests on the capability a value came from, handed over or read by the function", async () => {
   const text = `capability output\ncapability timer\nn <- timer.wait(1)\n${POS}reads(x) =>\n  claim(n > 0)\n  x\n${SAY}say(pos(n))\nsay(reads(5))\nsay(reads(6))\n// expect: 1\n// expect: 5\n// expect: 6\n// end: completed\n`;
   let k: Kernel | undefined;
-  const run = (variant: string) => runProgram(text, "timed", readUnder(ROOT), () => (k = createKernelOf(variant)));
+  const run = (variant: string) => runProgram(text, "timed", readUnder(ROOT), () => (k = kernelOf(variant)));
   const [alone, calling] = [await run("machine"), await run("compiled")];
   assert.deepEqual([alone.problems, calling.problems], [[], []]);
   assert.deepEqual(claimsDiffer(alone.result!.claims, calling.result!.claims), []);
@@ -131,10 +134,10 @@ test("a claim rests on the capability a value came from, handed over or read by 
   assert.ok(alone.result!.claims.filter((c) => c.restsOn.some((r) => r.kind === "capability" && r.capability === "timer")).length >= 2);
 });
 
-test("a call that rests on a sample leaves the calls after it to compiled code", async () => {
+test("a call that rests on a sample leaves the calls after it to compiled code, but for the next", async () => {
   const calls = [9, 2, 3, 4].map((n) => `claim(f(${n}, {v: x}) > 0)`).join("\n");
   const s = await same(program(`x = if sample(n => n == n, [0, 1]) then 7 else 8\nf(n, a) => if n > 5 then n + a.v else n\n${SAY}say(x)\n${calls}`));
-  assert.deepEqual([s.left["it may rest on an assumption, a sample or a limit"], s.answered], [1, 5]);
+  assert.deepEqual([s.left["it may rest on an assumption, a sample or a limit"], s.answered], [1, 4]);
 });
 
 test("a program that does not end is ended by its budget", async () => {
@@ -177,7 +180,7 @@ test("whatever the budget, a program ends as on the machine or gets further", as
 
 test("a budget of just the steps a call takes is enough", () => {
   const ends = (steps?: number) => {
-    const k = createKernelOf("compiled");
+    const k = kernelOf("compiled");
     const f = exported(k, "export f(i, n) => if i == n then i else f(i + 1, n)\n").get("f")!;
     const r = k.evaluate(k.expression(f, [value(k, 1n), value(k, 1_000n)]), steps === undefined ? {} : { steps });
     assert.equal(enteredBy(k)!.answered, r.ended === "complete" ? 1 : 0);
@@ -189,7 +192,7 @@ test("a budget of just the steps a call takes is enough", () => {
 test("long texts and lists that are copied cost steps, and no more than on the machine", () => {
   const took = (text: string, n: bigint): number => {
     const [alone, calling] = ["machine", "compiled"].map((variant) => {
-      const k = createKernelOf(variant);
+      const k = kernelOf(variant);
       const r = k.evaluate(k.expression(exported(k, text).get("f")!, [value(k, n)]), STEPS);
       if (variant === "compiled") assert.equal(enteredBy(k)!.answered, 1, text);
       return { steps: r.steps, said: shown(k, k.current(r.value), r.refuted) };
@@ -200,6 +203,8 @@ test("long texts and lists that are copied cost steps, and no more than on the m
   };
   // Doubled 16 times, and read: a step for each 64 bytes joined.
   assert.ok(took("long(t, n) => if n == 0 then t else long(t ++ t, n - 1)\nexport f(n) => text.byte(long(\"ab\", n), 70000)\n", 16n) > 1_500);
+  // The same in a structure, where a join of short texts is not put off, and one of these is.
+  assert.ok(took("long(r, n) => if n == 0 then r.t else long({t: r.t ++ r.t}, n - 1)\nexport f(n) => text.byte(long({t: \"ab\"}, n), 70000)\n", 16n) > 1_500);
   // Grown by a character 3,000 times: next to nothing but the turns.
   assert.ok(took("grow(t, n) => if n == 0 then t else grow(t ++ \"x\", n - 1)\nexport f(n) => text.byte(grow(\"\", n), 7)\n", 3_000n) < 3_200);
   // Two lists made from one of 6,400 entries: the second is a copy.
@@ -208,7 +213,7 @@ test("long texts and lists that are copied cost steps, and no more than on the m
 });
 
 test("steps that came to nothing are forgotten when the next evaluation begins", () => {
-  const k = createKernelOf("compiled");
+  const k = kernelOf("compiled");
   const m = exported(k, "sum(i, n) => if i == n then i else sum(i + 1, n)\nspin(n) => spin(n + 1)\nexport lost(n) => if sum(1, n) > 0 then {a: n, b: spin(n)} else {}\nexport f(n) => sum(1, n)\n");
   const call = (name: string) => k.evaluate(k.expression(m.get(name)!, [value(k, 1_000n)]), { steps: 1_500 });
   call("lost");
@@ -235,7 +240,7 @@ test("work that comes to nothing is not charged, and is no more than the budget"
 
 test("what waits goes on under what is left of its budget", () => {
   const did = (variant: string) => {
-    const k = createKernelOf(variant);
+    const k = kernelOf(variant);
     const f = exported(k, "sum(i, n, acc) => if i > n then acc else sum(i + 1, n, acc + i)\nexport f(c, n) => sum(1, n, 0) + sum(1, c, 0)\n").get("f")!;
     const c = k.cell();
     const r = k.evaluate(k.expression(f, [c, value(k, 100n)]), { steps: 2_000 });
@@ -248,13 +253,85 @@ test("what waits goes on under what is left of its budget", () => {
 });
 
 test("a host that calls compiled code may give it a budget", () => {
-  const k = createKernelOf("machine");
+  const k = kernelOf("machine");
   const f = compile(k, exported(k, "export f(i, n) => if i == n then i else f(i + 1, n)\n").get("f")!);
   assert.ok(f.ok);
   const args = [value(k, 1n), value(k, 1_000n)];
   assert.deepEqual([f.call(args, { steps: 1_000 }).ended, f.call(args, { steps: 999 }).ended], ["complete", "limit"]);
   const endless = f.call([value(k, 1n), value(k, 0n)], { steps: 5_000_000 });
   assert.deepEqual([endless.ended, endless.refuted, k.kind(endless.value), endless.by], ["limit", false, "expression", "numbers"]);
+});
+
+test("a claim rests on what a kept structure's entries rest on, whichever call read them first", async () => {
+  // Only the machine multiplies here: what is compiled would list the primitive for its own sake.
+  const made = `nine = id(attempted(2) * 9)\nattempted(n) => count(attempt([1, n], 1000)) - 1\nid(x) => x\n`;
+  for (const [what, text, least = 3] of [
+    ["an entry", "T = {a: nine, b: 1}\nf(t) => t.a + 1\nsay(f(T))\nclaim(f(T) == 10)\nsay(f(T))"],
+    ["an entry deep in it", "T = {a: {b: {c: nine}}}\nf(t) => t.a.b.c + 1\ng(t) => t.b.c + 2\nsay(g(T.a))\nclaim(f(T) == 10)\nclaim(f(T) == 10)\nclaim(g(T.a) == 11)"],
+    ["an entry of one given back", "wrap(t, n) => {in: t, n: n}\nT = {a: nine}\nf(w) => w.in.a + w.n\nW = wrap(T, 1)\nsay(f(W))\nclaim(f(W) == 10)\nclaim(f(wrap(T, 2)) == 11)"],
+    ["one made there from another", "read(t) => {v: t.a + 0, l: [t.a + 1]}\nT = {a: nine}\nf(r) => r.v + get(r.l, 0)\nR = read(T)\nsay(f(R))\nclaim(f(R) == 19)"],
+    ["a function in it", "T = {f: x => x / 2, n: 4}\nf(t) => t.f(t.n)\nsay(f(T))\nclaim(f(T) == 2)\nclaim(f({f: T.f, n: 8}) == 4)"],
+    ["a sampled entry beside another", "T = {a: if sample(n => n == n, [0, 1]) then 7 else 8, b: 2}\nf(t, n) => if n > 5 then t.a else t.b\nsay(T.a)\nclaim(f(T, 1) == 2)\nclaim(f(T, 9) == 7)\nclaim(f(T, 2) == 2)\nclaim(f(T, 3) == 2)", 4],
+    // The first call reads the inner one on its own, and then it is read in the outer one, before the entry is.
+    ["an entry read after its structure was met in another", "T = {a: {b: nine, z: 1}}\ng(t) => t.z + 0\nf(t, n) => if n > 5 then t.a.b + n else t.a.z + n\nsay(g(T.a))\nsay(f(T, 1))\nclaim(f(T, 6) == 15)\nclaim(f(T, 7) == 16)"],
+    ["a function read before that", "T = {a: {f: x => x / 2, z: 1}}\ng(t) => t.f(8)\nf(t) => t.a.f(4) + t.a.z\nsay(g(T.a))\nclaim(f(T) == 3)\nclaim(f(T) == 3)"],
+    ["an entry only a later call reads", "T = {a: nine, b: 1}\nf(t, n) => if n > 5 then t.a else t.b\nsay(f(T, 1))\nclaim(f(T, 1) == 1)\nclaim(f(T, 9) == 9)"],
+    ["an entry of a constant, that only a later call reads", "T = mk(1)\nmk(n) =>\n  claim(n > 0)\n  {a: n * 9, b: 1, c: spin(n)}\nspin(n) => spin(n + 1)\nf(n) => if n > 5 then T.a + n else T.b + n\nsay(f(1))\nclaim(f(1) == 2)\nclaim(f(6) == 15)"],
+    ["a function in one made there", "T = {f: x => x / 2, g: x => x / 4}\npick(t, n) =>\n  r = {in: {f: if n > 0 then t.f else t.g}}\n  if r.in.f(8) > 0 then r else r\nf(r) => r.in.f(4)\nR = pick(T, 1)\nsay(f(R))\nclaim(f(R) == 2)\nclaim(f(pick(T, 0)) == 1)"],
+  ] as [string, string, number?][]) {
+    const s = await same(program(SAY + made + text));
+    assert.ok(s.answered >= least, `${what}: ${s.answered}`);
+    assert.ok(s.claims.every((c) => c.decided + c.sampled > 0), what);
+  }
+});
+
+test("a structure kept for one way of holding integers is not given to the other", async () => {
+  const s = await same(program(`${SAY}T = {a: 3000000000, l: [3]}\nf(t, n) => (t.a * n) / 1000 + get(t.l, 0)\nsay(f(T, 2))\nsay(f(T, 3000000001))\nsay(f(T, 2))\nsay(f(T, 3000000002))`));
+  assert.ok(s.answered >= 4);
+});
+
+test("an argument with many entries is copied once, and not at each call", async () => {
+  const from = performance.now();
+  const lines = 1_500;
+  const { did, entered } = await ran(program(`${SAY}fill(l, n) => if n == 0 then l else fill(put(l, {}, n), n - 1)\nL = fill([], 60000)\nat(l, i) => get(l, i) + 0\ngo(i) =>\n  say(at(L, i))\n  if i == 0 then 0 else go(i - 1)\ngo(${lines - 1})`), "compiled");
+  assert.deepEqual([did.how.kind, did.lines.length, did.lines.at(-1)], ["completed", lines, "60000"]);
+  assert.ok(entered!.answered >= lines);
+  assert.ok(performance.now() - from < 5_000);
+});
+
+test("when a function is compiled, tried, and left alone for a while", async () => {
+  const kernel = async (text: string, after?: number) => {
+    let k: Kernel | undefined;
+    const { lines, end } = await launch({
+      createKernel: () => (k = createCompiling(after)),
+      program: emitTimed(program(SAY + text)).program,
+      configuration: { ceiling: ["output"] },
+      target: { capabilities: [output], primitives: shipped },
+    });
+    assert.equal(end.kind, "completed", text);
+    return { ...enteredBy(k!)!, lines };
+  };
+  // One that calls itself nowhere, at its ninth call. One that does, itself or through another, at its first.
+  const calls = (n: number): string => Array.from({ length: n }, (_, i) => `claim(f(${i}) >= 0)`).join("\n");
+  const once = "f(n) => n * 2\n";
+  assert.deepEqual([(await kernel(once + calls(8))).compiled, (await kernel(once + calls(10))).answered], [0, 2]);
+  assert.equal((await kernel(`f(n) => if n < 1 then 0 else f(n - 1)\n${calls(1)}`)).answered, 1);
+  assert.equal((await kernel(`f(n) => if n < 1 then 0 else g(n - 1)\ng(n) => f(n - 1)\n${calls(1)}`)).answered, 1);
+  // It calls one that does.
+  assert.equal((await kernel(`f(n) => g(n) + 1\ng(n) => if n < 1 then 0 else g(n - 1)\n${calls(1)}`)).answered, 1);
+  // Calls that come to nothing are tried ever less often. An answer ends that.
+  const box = "f(n) => if n >= 0 then {a: n, b: spin(n)} else {a: n, b: 0}\nspin(n) => spin(n + 1)\n";
+  const never = await kernel(`${box}${Array.from({ length: 64 }, (_, i) => `claim(f(${i}).a >= 0)`).join("\n")}`);
+  assert.deepEqual([never.left["its answer has an entry put off"], never.answered], [6, 0]);
+  const some = await kernel(`${box}${Array.from({ length: 12 }, (_, i) => `claim(f(${i === 5 ? -1 : i}).a > 0 - 9)`).join("\n")}`);
+  // At 0, 2 and 5, which is answered, and then at 6, 8 and 11.
+  assert.deepEqual([some.left["its answer has an entry put off"], some.answered], [5, 1]);
+  // Recursion too deep for the host's stack is entered where what is left of it fits.
+  const deep = await kernel("sum(n) => if n == 0 then 0 else n + sum(n - 1)\nsay(sum(30000))");
+  assert.deepEqual([deep.lines, deep.answered >= 1, deep.asked < 29_000], [["450015000"], true, true]);
+  // All of these are open at once when the first comes to nothing: the others are not started again.
+  const open = await kernel("pair(a, b) => if b.n >= 0 then {l: [spin(a)], n: b.n + 1} else b\nspin(n) => spin(n + 1)\ngo(i) => if i == 0 then {n: 0} else pair(i, go(i - 1))\nsay(go(500).n)", 0);
+  assert.ok((open.left["its answer has an entry put off"] ?? 0) < 30, JSON.stringify(open.left));
 });
 
 test("effects keep the order the machine gives them", async () => {
@@ -282,7 +359,7 @@ test("the machine performs nothing out of its order, whatever it is asked to wor
   assert.deepEqual(order.lines, ["one", "two", "onetwo"]);
   // An argument waits for an input: what the function does before it needs that is done at once.
   const waits = "capability output\ninput n\nshow(a) =>\n  output.write(\"first\")\n  output.write(int.text(a))\nshow(n + 1)\n// expect: first\n// later: n = 4\n// expect: 5\n// end: completed\n";
-  for (const createKernel of [() => createKernelOf("machine"), () => createKernelOf("compiled"), asking]) assert.deepEqual((await runProgram(waits, "waits", readUnder(ROOT), createKernel)).problems, []);
+  for (const createKernel of [() => kernelOf("machine"), () => kernelOf("compiled"), asking]) assert.deepEqual((await runProgram(waits, "waits", readUnder(ROOT), createKernel)).problems, []);
   // An argument nothing needs may be endless, or its refutation be told: only programs that wait or write are run.
   const wrong: string[] = [];
   for (const file of programFiles(ROOT).filter((f) => /wait|effects|timer|order|phases/.test(f))) {
@@ -297,7 +374,7 @@ const integer = (k: Kernel, v: Value): number => Number(new DataView(k.bitsOf(k.
 test("an attempt's budget is the machine's to count, and only that", () => {
   const sum = "spin(n) => spin(n + 1)\nsum(n) => if n == 0 then 0 else n + sum(n - 1)\n";
   const did = (variant: string, text: string) => {
-    const k = createKernelOf(variant);
+    const k = kernelOf(variant);
     const r = k.evaluate(k.expression(exported(k, sum + text).get("f")!, [value(k, 9n)]), STEPS);
     return { said: shown(k, k.current(r.value), r.refuted), answered: enteredBy(k)?.answered };
   };
@@ -310,7 +387,7 @@ test("an attempt's budget is the machine's to count, and only that", () => {
   assert.equal(did("compiled", "export f(n) => count(attempt(spin(n), 1000)) + sum(n)\n").answered, 1);
 
   // An attempt that waits is left, and is still one when it goes on.
-  const k = createKernelOf("compiled");
+  const k = kernelOf("compiled");
   const c = k.cell();
   const f = exported(k, `${sum}export f(c, n) => count(attempt(if c == 1 then spin(n) else {}, 1000)) + sum(n)\n`).get("f")!;
   const r = k.evaluate(k.expression(f, [c, value(k, 9n)]), STEPS);
@@ -323,7 +400,7 @@ test("an attempt's budget is the machine's to count, and only that", () => {
 
 test("a host that listens is told every call, and a slice still pauses", () => {
   const told = (variant: string): string[] => {
-    const k = createKernelOf(variant);
+    const k = kernelOf(variant);
     const f = exported(k, "sum(n) => if n == 0 then 0 else n + sum(n - 1)\nexport f(n) => sum(n)\n").get("f")!;
     const seen: string[] = [];
     k.observe((x: Observed) => void seen.push(`${x.kind} ${x.steps}`));
@@ -332,7 +409,7 @@ test("a host that listens is told every call, and a slice still pauses", () => {
   };
   assert.deepEqual(told("compiled"), told("machine"));
   assert.ok(told("machine").length > 20);
-  const k = createKernelOf("compiled");
+  const k = kernelOf("compiled");
   const spin = exported(k, "export spin(n) => spin(n + 1)\n").get("spin")!;
   assert.equal(k.evaluate(k.expression(spin, [value(k, 1n)]), { slice: 500 }).ended, "paused");
 });
@@ -354,7 +431,8 @@ test("calls that wait for a call inside them are no failures", async () => {
 
 test("a call that needs very many arguments worked out goes to the machine", async () => {
   const s = await same(program("from(n) => {head: n, tail: from(n + 1)}\nat(s, i) => if i == 0 then s.head else at(s.tail, i - 1)\noutput.write(int.text(at(from(1), 500)))"));
-  assert.deepEqual([s.lines, s.left["it needs too many arguments worked out"] >= 1], [["501"], true]);
+  // It starts again 173 times in all. With nothing but the limit for one call, it would be 503.
+  assert.deepEqual([s.lines, s.left["it starts again too often"] >= 1, s.needed < 300], [["501"], true, true]);
 });
 
 test("an effect that an argument reaches is seen before the argument is worked out", async () => {
@@ -363,7 +441,7 @@ test("an effect that an argument reaches is seen before the argument is worked o
 });
 
 test("a cell filled later is waited for, and read once it is filled", () => {
-  const k = createKernelOf("compiled");
+  const k = kernelOf("compiled");
   const f = exported(k, "inner(a, b) => a * 2 + b\nexport f(c, b) => inner(c + 1, b)\n").get("f")!;
   const c = k.cell();
   const r = k.evaluate(k.expression(f, [c, value(k, 1n)]), STEPS);

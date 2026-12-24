@@ -12,7 +12,7 @@ checked, `survey/README.md` for what `specialize` leaves, and `UPSTREAM.md` for 
 Node 22, after `npm ci`.
 
 - `npm run typecheck`
-- `npm test`: the whole suite, about 20 s
+- `npm test`: the whole suite, about 40 s
 - `bash compile/m4.sh [Allegro path or URL]`: the check on the standard language's programs (`m4`), about
   20 s, and 3 minutes the first time, for records it then keeps in `dist/`. It clones Allegro at the pinned
   commit (from GitHub if no path is given) and only reads it.
@@ -30,23 +30,25 @@ Node 22, after `npm ci`.
 - Step counts were ignored until the system worked. A worker thread comes later, for large functions only.
 - Compiled code may count fewer steps than the machine, and evaluates arguments lazily. It is a third kernel
   variant. What proves good goes to Allegro as proposals; nothing is merged back directly.
-- For now a function is compiled and entered at its first call. When to enter needs measuring.
+- When to compile and enter a function was to be measured, with the first call for a start. It since was
+  (`compile/MACHINE.md`, "When to compile and enter").
 - So far the user has approved each step, and each commit, before it was made.
 
 ## Where it stands (2026-12-24)
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
 1 to 4 of the plan are done. The machine can now call compiled code itself, as the kernel variant `compiled`
-(`compile/enter.ts`); `machine` stays the default. 96 of 96 tests pass, and every corpus and `m4` program does
+(`compile/enter.ts`); `machine` stays the default. 101 of 101 tests pass, and every corpus and `m4` program does
 what it states on the new variant. Whole programs run about 20 to 200 times faster where compiled code can answer
-the outermost calls, and no faster where recursion is too deep for the host's stack.
+the outermost calls, and 1.3 to 4 times where recursion is too deep for the host's stack. Where it can only answer small
+calls they may be up to 40% slower.
 
 Claims are counted there as on the machine, and a budget of steps ends compiled code too. The tests compare both.
 Without a budget, a program that does not end runs on.
 
-**Agreed next** (`compile/MACHINE.md`): a measured policy for when to enter.
+All steps of `compile/MACHINE.md` are done.
 
-**Proposed after that, not yet agreed:**
+**Proposed next, not yet agreed:**
 
 1. An entry of an answer that nothing has read, given back still put off.
 2. A primitive handed over as a value, and a function made in compiled code given back in an answer.
@@ -72,5 +74,7 @@ Without a budget, a program that does not end runs on.
   caught. Give each run a time limit, as a fault may make compiled code run for ever. The runner was a
   throwaway script and is not kept. Run an unfaulted copy beside them, and end the whole process group of a run
   that is stopped: test processes left behind slowed the rest until everything timed out, and so looked caught.
+- `createCompiling(0)` compiles every function at its first call. The tests use it, to try the hand-over in as many places
+  as may be; the default waits (`compile/enter.ts`).
 - Do not print a corpus argument in full: some are endless streams.
 - In Allegretto, a lambda cannot have an indented body, and `use`, `none` and `is` cannot be names.

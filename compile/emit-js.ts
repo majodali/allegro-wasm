@@ -280,6 +280,10 @@ function func(f: Func, mode: Mode, shared: Shared): string {
         return all && `sameSeen(${all.join(", ")})`;
       }
       case "prim": {
+        if (n.name === "join") {
+          const all = parts(n.args);
+          return all && `joinSeen(${all.join(", ")})`;
+        }
         const [of, op] = n.name.split(".");
         if (!/^(add|sub|mul|lt|gt|le|ge)$/.test(op ?? "")) return undefined;
         const all = parts(n.args);

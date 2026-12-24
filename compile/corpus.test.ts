@@ -12,7 +12,7 @@ import { programFiles, readPins, readUnder, runProgram } from "../next/corpus/al
 import { ROOT } from "../next/corpus/speed/programs.js";
 import { createKernelOf } from "../next/kernel/create.js";
 import type { Kernel, Value } from "../next/kernel/interface.js";
-import { enteredBy } from "./enter.js";
+import { createCompiling, enteredBy } from "./enter.js";
 import { compile, HANDED } from "./index.js";
 import { claimsDiffer, exported, shown, specialize, stepsOf, STEPS } from "./support.js";
 
@@ -95,15 +95,15 @@ for (const variant of ["machine", "reference"] as const) test(`every call the co
   assert.ok(by.numbers >= LEAST, `only ${by.numbers} answered by compiled code`);
 });
 
-test("every program of the corpus does what it states, run by the compiled kernel", async () => {
+for (const [when, create, least] of [["", () => createKernelOf("compiled"), 25], [", each function entered at its first call", () => createCompiling(0), 120]] as const) test(`every program of the corpus does what it states, run by the compiled kernel${when}`, async () => {
   const [not, left]: Record<string, number>[] = [{}, {}];
   let [asked, answered, claims] = [0, 0, 0];
   const other: string[] = [];
   for (const file of FILES) {
     const kernels: Kernel[] = [];
-    const [took, least]: { steps: number }[][] = [[], []];
+    const [took, limits]: { steps: number }[][] = [[], []];
     const run = await runProgram(text(file), file, readUnder(ROOT), () => {
-      const k = createKernelOf("compiled");
+      const k = create();
       kernels.push(k);
       took.push(stepsOf(k));
       return k;
@@ -111,10 +111,10 @@ test("every program of the corpus does what it states, run by the compiled kerne
     assert.deepEqual(run.problems, [], file);
     const alone = await runProgram(text(file), file, readUnder(ROOT), () => {
       const k = createKernelOf("machine");
-      least.push(stepsOf(k));
+      limits.push(stepsOf(k));
       return k;
     });
-    took.forEach(({ steps }, i) => steps > least[i].steps && other.push(`${file}: ${steps} steps, and ${least[i].steps} on the machine alone`));
+    took.forEach(({ steps }, i) => steps > limits[i].steps && other.push(`${file}: ${steps} steps, and ${limits[i].steps} on the machine alone`));
     for (const of of [(r: typeof run) => r.result?.claims, (r: typeof run) => r.result?.broader?.claims] as const) {
       claims += of(alone)?.length ?? 0;
       other.push(...claimsDiffer(of(alone) ?? [], of(run) ?? []).map((x) => `${file}: ${x}`));
@@ -130,7 +130,7 @@ test("every program of the corpus does what it states, run by the compiled kerne
   console.log(JSON.stringify({ programs: FILES.length, asked, answered, claims, "not compiled": not, "left to the machine": left }, null, 1));
   assert.deepEqual(other, []);
   // These programs call each function once or twice, and most of them write.
-  if (ONLY === undefined) assert.ok(answered >= 120, `only ${answered} answered by compiled code`);
+  if (ONLY === undefined) assert.ok(answered >= least, `only ${answered} answered by compiled code`);
 });
 
 /** A program that only writes lines, as one that gives them: each statement at its top is bound, and `f` gives them all. */

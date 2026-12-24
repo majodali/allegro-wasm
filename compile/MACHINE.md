@@ -1,7 +1,7 @@
 # The machine calling compiled code
 
-**Status, 2026-12-24:** the user accepted the design. The hand-over, claims and the step budget (steps 1 to 3)
-are built: `enter.ts`, `enter.test.ts`, and the hook in `next/kernel/machine.ts`. Steps 4 and 5 are not.
+**Status, 2026-12-24:** the user accepted the design. All five steps
+are built: `enter.ts`, `enter.test.ts`, and the hook in `next/kernel/machine.ts`.
 
 ## Aim
 
@@ -26,7 +26,7 @@ One place: `machine.ts`, where a call of a composed function opens its body in a
 
 1. **An argument put off is handed over as it is.** If compiled code needs it, it stops and names it, the
    machine works it out, and the call starts again. That is safe because the code is pure and the machine
-   keeps the argument's value. After 200 restarts the machine takes the call over.
+   keeps the argument's value. After 200 restarts, or once they no longer pay, the machine takes the call over.
 2. **Working out that argument may perform nothing and wait for nothing.** Compiled code asks for one argument at
    a time, where the machine starts all that a primitive takes: `m3/wait-all.alg` came out in another order.
    - First `enter.ts` looks whether an effect or an unfilled cell can be reached from the argument. If so, the
@@ -40,20 +40,44 @@ One place: `machine.ts`, where a call of a composed function opens its body in a
 4. **What was handed in goes back as the same value**, still put off if it was. Without this, halving was no
    faster than on the machine.
 5. **A refutation, a stack that runs out, or anything not compiled:** the machine evaluates the call, so reasons
-   and places stay exact. A function whose calls failed three times, and more often than they were answered, is
-   left to the machine.
+   and places stay exact. The function is then left alone for a while: see below.
 
 ## When to compile and enter
 
-Every function is compiled and entered at its first call. The user chose this for now; a measured policy comes
-later, and there may be no simple one. What is known:
+Measured on 2026-12-24 (step 4). Times are of whole programs through the launcher.
 
-- Entering late is bad. In the prototype, a parser of 16 terms entered after 20 calls took about 3 s, and one of
-  64 terms entered at once took 0.1 s: the outermost call was then on the machine, and thousands of small ones crossed over.
+**What crosses is kept.** The largest cost was no matter of policy: each call, and each new start of one, made the structures it was handed
+again. Now a structure and a long text are made once, and kept with the kernel's (`Kept` in
+`index.ts`). With it is kept what its entries rest on, whichever call read them, so a later claim may be said to rest on more
+than its own call read. An entry that rests on an assumption, a sample or a limit is never kept.
+
+**The policy** (`enter.ts`):
+
+1. **A function that may call itself, directly or through others, is compiled at its first call.** Entering late is bad: the outermost call
+   is then on the machine, and thousands of small ones cross. A parser of 16 terms entered at the ninth call took 700 ms,
+   and 80 ms entered at the first. Before structures were kept it was 3.4 s.
+2. **Any other is compiled at its ninth call.** Compiling takes 0.3 to 2 ms, and about 5 ms for the first in a process, which a few calls
+   do not earn back. On the corpus this compiles 29 functions and not 172, in 31 ms and not 101. From 4 to 32 calls made no
+   difference that shows.
+3. **A function whose call comes to nothing is left alone for a while:** for 1 call, then 2, 4 and so on, until one is
+   answered. Before, it was left for good after three.
+4. **Where the host's stack ran out, for no longer than a sixteenth of the steps that fitted.** Each call the machine goes on to make needs
+   less of the stack, so one of the next fits, and answers all the rest at once.
+5. **A pause holds for calls already open.** In a deep recursion thousands of calls wait for an argument when the first of
+   them comes to nothing. They are not started again.
+6. **A call starts again only while that pays:** while the steps done for nothing in it are no more than 200, and 8 times those of its last start. An endless
+   stream restarted 600 times before.
+
+Tried and left out: a rule for functions whose answers take next to no work (about 5% on two programs, nothing on
+the others), and handing over entries that are worked out as they are, not put off (nothing that shows).
+
+**What is left:**
+
+- A program in which compiled code can only answer small calls is somewhat slower than on the machine: up to 40% for letters in a
+  new process, where the host has not settled (in the bench, which leaves out the first run, it is faster); about a quarter for 3,000 functions made and handed over.
+- A short program in a new process may take 2 to 13 ms longer, for compiling.
 - A function made in a body is a new one at each call of that body. Four of each as written are compiled when the
-  machine calls them, and 16 when they are handed over. Without that limit, 3,000 of them took 2.5 times as long
-  as the machine. Compiling it once, with what it reads as parameters, would be better.
-- Arguments that are asked for one after another restart the call each time, which costs most where much was done before.
+  machine calls them, and 16 when they are handed over. Compiling it once, with what it reads as parameters, would be better.
 
 ## Steps
 
@@ -100,8 +124,8 @@ with the same counts, outcomes and reasons as the machine. The tests compare the
 1. **Done:** the hand-over with rules 1 to 5, as a kernel variant of its own, `compiled`.
 2. **Done:** claims: counts, what they may rest on, and a corpus comparison that includes them.
 3. **Done:** steps and the budget.
-4. A measured policy for when to enter, including short programs.
-5. Checks: planted faults for the new parts, and `m4` with claims compared.
+4. **Done:** a measured policy for when to enter, including short programs.
+5. **Done** with each step (`README.md`, under what is checked): checks: planted faults for the new parts, and `m4` with claims compared.
 
 Not included: deep recursion (typed letters and squares), effects or cells inside compiled code, compiling
 specialized functions during a run, and Wasm.
@@ -113,4 +137,4 @@ specialized functions during a run, and Wasm.
 2. Compiled functions evaluate arguments lazily, as in rules 1 and 2. To be reviewed if it proves slow.
 3. A list of the primitives a claim may rest on is enough.
 4. This is a third kernel variant. What proves good goes to Allegro as proposals; nothing is merged back directly.
-5. For now a function is entered at its first call. When to enter needs measuring.
+5. For now a function is entered at its first call. When to enter needs measuring. (Since measured: "When to compile and enter".)
