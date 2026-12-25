@@ -104,6 +104,7 @@ for (const [what, text, decided] of [
   ["of the machine, on what a value of the program read before rests on", "six =\n  claim(2 * 3 > 1)\n  6\nf(n) => n + six\nsay(f(1))\nclaim(f(2) == 8)", 0],
   ["in a value of the program that calls a function handed over", `${POS}twice(f, x) => f(f(x))\nx = twice(pos, 3)\nf(n) => n + x\nsay(f(1))\nsay(f(2))\nsay(x)`, 2],
   ["in a name inside a value of the program", "ten =\n  a =\n    claim(2 > 1)\n    5\n  a + a\nf(n) => n + ten\nsay(f(1))\nsay(f(2))\nsay(ten)", 0],
+  ["in a value of the program, by a function that is called on the way and also handed over", `${POS}over(n) => pos(n) + 1\nskips(f, n) => over(n) * 2\nx = skips(over, 3)\nf(n) => n + x\nsay(f(1))\nsay(f(2))\nsay(x)`, 1],
   ["in an argument that a function made at a run holds", `${POS}mk(a) => (y => a + y)\ng = mk(pos(3))\nsay(g(1))\nsay(g(2))`, 1],
   ["where specializing left it to wait", "f(m, n) =>\n  claim(n > m)\n  n\ng = specialize(n => f(3, n), 1000)\nsay(g(7))\nsay(g(8))", 2],
   ["on what its arguments rest on", "g(n) => n * 3 / 2\nf(n) =>\n  claim(n > 0)\n  n + 1\nx = g(4)\nsay(f(x))\nsay(f(g(6)))", 2],

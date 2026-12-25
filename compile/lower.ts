@@ -14,8 +14,8 @@ import { Binding, Func, partsOf, PRIMITIVES, Unsupported, type Node } from "./ir
 const NAMES = new Map(shipped.map((p) => [p.hash, p.name] as const));
 /** A function larger than this is not compiled. */
 const LARGEST = 20_000;
-/** What a function reads is looked for no deeper than this: the search goes on the host's stack. */
-const DEEPEST = 500;
+/** Nor one that stands for more parts than this, written out or as values it holds. */
+const MOST_PARTS = 200_000;
 
 /** Bytes as a text of characters from 0 to 255. */
 export const bytesText = (bytes: Uint8Array): string => {
@@ -61,6 +61,79 @@ const seenThrough = (v: V, rests?: (r: Rest) => void): V => {
   }
 };
 
+const NOTHING: ReadonlySet<Param | Sym> = new Set();
+/**
+ * The parameters and names a part leaves open: those it reads that neither a function or a block in it nor the scope of a
+ * value put off in it has. A part with none is the same wherever it stands. Worked out once for each part, for
+ * as long as nothing is evaluated.
+ *
+ * A value may hold itself, as a type holds methods that name it. So what is open in the parts found is
+ * worked out from "nothing" up, until nothing changes.
+ */
+function openIn(): (v: V) => ReadonlySet<Param | Sym> {
+  const all = new Map<V, ReadonlySet<Param | Sym>>();
+  /** As `seenThrough`, but a claim's outcome is let pass: it is refused only where it is compiled. */
+  const through = (v: V): V => {
+    while ((v instanceof Lazy && (v.done || !(v.value instanceof Expr || v.value instanceof Struct || v.value instanceof Fn || v.value instanceof Param || v.value instanceof Sym))) || (v instanceof CellV && v.filled)) v = v.value as V;
+    return v;
+  };
+  /** What a part is made of, and what of that it closes. */
+  const madeOf = (v: V): { readonly parts: readonly V[]; readonly closes?: (x: Param | Sym) => boolean } => {
+    const held = v instanceof Bits || v instanceof Struct || v instanceof Fn ? [...(v.fields?.values() ?? [])] : [];
+    // What a function carries is written outside it. That its parameters are taken for closed there costs nothing: none is read there.
+    if (v instanceof Fn) return { parts: [v.body, ...held], closes: (x) => x instanceof Param && v.params.includes(x) };
+    if (v instanceof Lazy) return { parts: [v.value], closes: (x) => (x instanceof Param ? given(v.scope, x) : tied(v.scope, x)) };
+    if (v instanceof Struct) return { parts: [...v.entries.flatMap(([key, e]) => (key === null || through(key) instanceof Sym ? [e] : [key, e])), ...held] };
+    if (!(v instanceof Expr)) return { parts: held };
+    const head = through(v.fn);
+    const names = head instanceof KernelPrim && head.name === "block" && v.args.length > 0 ? through(v.args[0]) : undefined;
+    const bound = new Set(names instanceof Struct ? names.entries.map(([key]) => (key === null ? undefined : through(key))) : []);
+    return { parts: [v.fn, ...v.args], closes: bound.size === 0 ? undefined : (x) => bound.has(x) };
+  };
+  const given = (s: Scope, p: Param): boolean => {
+    const x = s.params?.get(p);
+    return x !== undefined && x !== p;
+  };
+  const tied = (from: Scope, name: Sym): boolean => {
+    for (let s: Scope | undefined = from; s !== undefined; s = s.parent) if (s.bindings.has(name)) return true;
+    return false;
+  };
+  return (root0) => {
+    const root = through(root0);
+    const known = all.get(root);
+    if (known !== undefined) return known;
+    // The parts of a part come before it, but where it holds itself.
+    const order: { readonly v: V; readonly parts: readonly V[]; readonly closes?: (x: Param | Sym) => boolean }[] = [];
+    const toRead: { readonly v?: V; readonly over?: (typeof order)[number] }[] = [{ v: root }];
+    for (let next = toRead.pop(); next !== undefined; next = toRead.pop()) {
+      if (next.over !== undefined) order.push(next.over);
+      const { v } = next;
+      if (v === undefined) continue;
+      if (all.has(v)) continue;
+      if (all.size > MOST_PARTS) throw new Unsupported("it is too large");
+      all.set(v, v instanceof Param || v instanceof Sym ? new Set([v]) : NOTHING);
+      if (v instanceof Param || v instanceof Sym) continue;
+      const { parts, closes } = madeOf(v);
+      if (parts.length === 0) continue;
+      const own = parts.map(through);
+      toRead.push({ over: { v, parts: own, closes } }, ...own.map((v) => ({ v })));
+    }
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const { v, parts, closes } of order) {
+        const before = all.get(v) as ReadonlySet<Param | Sym>;
+        let now: Set<Param | Sym> | undefined;
+        for (const part of parts) for (const x of all.get(part) as ReadonlySet<Param | Sym>) if (!before.has(x) && !now?.has(x) && closes?.(x) !== true) (now ??= new Set(before)).add(x);
+        if (now !== undefined) {
+          all.set(v, now);
+          changed = true;
+        }
+      }
+    }
+    return all.get(root) as ReadonlySet<Param | Sym>;
+  };
+}
+
 /** What is worked out, through what stands for it; undefined where it is not. */
 const workedOut = (v: V | undefined): V | undefined => {
   while (v !== undefined && ((v instanceof Lazy && v.done) || (v instanceof CellV && v.filled))) v = v.value;
@@ -72,48 +145,76 @@ export const droppedByAll = (field: Sym): boolean => {
   return gives instanceof Struct && gives.entries.length === 0 && gives.fields === undefined;
 };
 
+/** What evaluating something may come to: a claim, or a call of a function worked out at a run. `holds`: a claim is met in it, evaluated or not. */
+interface Comes { claims: boolean; applies: boolean; holds: boolean }
 /**
- * True where evaluating a node may decide a claim. A function only held decides none, but where something met on the
- * way calls a function worked out at a run, that may be any that is met.
+ * Tells where evaluating a node may decide a claim. A function only held decides none, but where something met on the
+ * way calls a function worked out at a run, that may be any that is met. What functions and bindings come to is
+ * worked out once for all that is asked, from "nothing" up, until nothing changes.
  */
-function decides(root: Node): boolean {
-  let [applies, held] = [false, false];
-  const met = new Set<object>();
-  const toRead: [Node | undefined, boolean][] = [[root, true]];
-  for (let next = toRead.pop(); next !== undefined; next = toRead.pop()) {
-    const [n, evaluated] = next;
-    if (n === undefined) continue;
-    const enter = (at: object, body: Node, called: boolean): void => {
-      // What is met as held first may be evaluated too: each is read once in each way.
-      const key = called ? at : heldKey(at);
-      if (met.has(key)) return;
-      met.add(key);
-      toRead.push([body, called]);
+function deciding(): (root: Node) => boolean {
+  interface Body extends Comes { /** What is evaluated with it, and what it only holds. */ readonly evaluates: Set<Body>; readonly has: Set<Body> }
+  const all = new Map<Func | Binding, Body>();
+  const read = (root: Node, toRead: (Func | Binding)[]): Body => {
+    const it: Body = { claims: false, applies: false, holds: false, evaluates: new Set(), has: new Set() };
+    const nodes: (Node | undefined)[] = [root];
+    const met = (of: Func | Binding): Body => {
+      let b = all.get(of);
+      if (b === undefined) {
+        all.set(of, (b = { claims: false, applies: false, holds: false, evaluates: new Set(), has: new Set() }));
+        toRead.push(of);
+      }
+      return b;
     };
-    if (n.op === "claim") {
-      if (evaluated) return true;
-      held = true;
+    while (nodes.length > 0) {
+      const n = nodes.pop();
+      if (n === undefined) continue;
+      if (n.op === "claim") it.claims = it.holds = true;
+      if (n.op === "apply" || n.op === "spread") it.applies = true;
+      if (n.op === "call") it.evaluates.add(met(n.callee));
+      if (n.op === "constant") it.evaluates.add(met(n.func));
+      if (n.op === "bound") it.evaluates.add(met(n.binding));
+      if (n.op === "function") it.has.add(met(n.func));
+      nodes.push(...partsOf(n));
     }
-    if (n.op === "apply" || n.op === "spread") applies ||= evaluated;
-    if (n.op === "call") enter(n.callee, n.callee.body, evaluated);
-    if (n.op === "constant") enter(n.func, n.func.body, evaluated);
-    if (n.op === "function") enter(n.func, n.func.body, false);
-    if (n.op === "bound") enter(n.binding, n.binding.value, evaluated);
-    for (const part of partsOf(n)) toRead.push([part, evaluated]);
-  }
-  return applies && held;
+    return it;
+  };
+  const settle = (bodies: readonly Body[]): void => {
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const b of bodies) {
+        const [claims, applies, holds] = [b.claims, b.applies, b.holds];
+        for (const x of b.evaluates) {
+          b.claims ||= x.claims;
+          b.applies ||= x.applies;
+          b.holds ||= x.holds;
+        }
+        for (const x of b.has) b.holds ||= x.holds;
+        changed ||= b.claims !== claims || b.applies !== applies || b.holds !== holds;
+      }
+    }
+  };
+  return (root) => {
+    const toRead: (Func | Binding)[] = [];
+    const it = read(root, toRead);
+    const made: Body[] = [];
+    for (let of = toRead.pop(); of !== undefined; of = toRead.pop()) {
+      const b = all.get(of) as Body;
+      const value = of instanceof Func ? of.body : of.value;
+      if (value !== undefined) Object.assign(b, read(value, toRead));
+      made.push(b);
+    }
+    // Those met last are mostly what the others call.
+    settle([...made.reverse(), it]);
+    return it.claims || (it.applies && it.holds);
+  };
 }
-const heldKeys = new WeakMap<object, object>();
-const heldKey = (at: object): object => {
-  let key = heldKeys.get(at);
-  if (key === undefined) heldKeys.set(at, (key = {}));
-  return key;
-};
 /**
  * A constant is evaluated once for all calls, and the claims it decides are no one call's. One the machine
  * evaluates too is left to it. One written in a function is evaluated where it stands, at each call.
  */
 function settleClaims(funcs: readonly Func[], inlined: readonly Node[]): void {
+  const decides = deciding();
   for (const f of funcs) {
     if (!f.constant) continue;
     if (!decides(f.body)) f.asked = undefined;
@@ -136,6 +237,7 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false, count
   const value = (v: V): V => seenThrough(v, (r) => void rests.add(r));
   /** One function of the kernel may stand in two places, and read other things in each. */
   const made = new Map<Fn, Map<object | undefined, Func>>();
+  const open = openIn();
   /** Where a function is called or made a value: what it reads of those around it is handed over there. */
   const sites: { readonly args: Node[]; /** How many were written. */ readonly written: number; readonly callee: Func; readonly from: Func }[] = [];
   const written = new Map<Node, { readonly fn: Fn; readonly env: Env | undefined }>();
@@ -149,7 +251,7 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false, count
     if (f !== undefined) return f;
     if (k.moduleOf(fn as unknown as Value) !== undefined) throw new Unsupported("it calls a module");
     f = new Func(funcs.length, name, fn.params.length, false);
-    at.set(alone(fn, env, false) ? ANYWHERE : placeOf(env), f);
+    at.set(open(fn).size === 0 ? ANYWHERE : placeOf(env), f);
     funcs.push(f);
     const it = f;
     pending.push(() => {
@@ -161,7 +263,9 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false, count
   const [names, structures, carriers, putOff] = [new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>()];
   /** Where a value put off is read: in its own scope, and then where it stands. One place for each, so that it is compiled once. */
   const scopes = new Map<Lazy, Map<object | undefined, Env>>();
-  const scopeOf = (v: Lazy, env: Env | undefined): Env => {
+  const scopeOf = (v: Lazy, around: Env | undefined): Env => {
+    // One that leaves nothing open stands in its own scope alone, wherever it is read: that is one place, not many.
+    const env = open(v).size === 0 ? undefined : around;
     let at = scopes.get(v);
     if (at === undefined) scopes.set(v, (at = new Map()));
     let own = at.get(placeOf(env));
@@ -195,43 +299,41 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false, count
     const w = written.get(n);
     return n.op !== "param" && n.op !== "bound" && n.op !== "let" && (w === undefined || alone(w.fn, w.env)) && partsOf(n).every(closed);
   };
-  /** True where a function surely reads nothing of the functions around it, nor, without `names`, any name of the program. */
-  const alone = (it: Fn | Lazy, env: Env | undefined, names = true): boolean => {
-    const [own, met] = [new Set<Param>(), new Map<Fn, Set<object | undefined>>()];
-    let [room, deep] = [it instanceof Fn ? 2_000 : 20_000, 0];
-    const free = (v0: V, at: Env | undefined): boolean => {
-      if (--room < 0 || deep >= DEEPEST) return false;
-      deep++;
-      const is = freeIn(v0, at);
-      deep--;
-      return is;
-    };
-    const freeIn = (v0: V, at: Env | undefined): boolean => {
-      const v = value(v0);
-      if (v instanceof Lazy) return free(v.value, scopeOf(v, at));
-      if ((v instanceof Bits || v instanceof Struct || v instanceof Fn) && v.fields !== undefined && ![...v.fields.values()].every((x) => free(x, at))) return false;
-      if (v instanceof Param) {
-        if (own.has(v)) return true;
-        const p = paramOf(v, at);
-        return names && p !== undefined && "given" in p && free(p.given, undefined);
-      }
-      if (v instanceof Expr) return free(v.fn, at) && v.args.every((a) => free(a, at));
-      if (v instanceof Struct) return v.entries.every(([key, e]) => (key === null || value(key) instanceof Sym || free(key, at)) && free(e, at));
-      if (v instanceof Fn) return within(v, at);
-      if (!(v instanceof Sym)) return true;
-      // A name a block inside it binds is not found here, or stands for one around it: that errs on the safe side.
-      const n = look(v, at);
-      return n === undefined || (names && ("tied" in n || ("fn" in n && within(n.fn, n.env))));
-    };
-    const within = (f: Fn, at: Env | undefined): boolean => {
-      let places = met.get(f);
-      if (places === undefined) met.set(f, (places = new Set()));
-      if (places.has(placeOf(at))) return true;
+  const aloneAt = new Map<V, Map<object | undefined, boolean>>();
+  /**
+   * True where a function, or a value put off, surely reads nothing of the functions around it. Names of the
+   * program it may read, and call. What calls itself is met again while it is looked into: that reads nothing more.
+   */
+  const alone = (it: Fn | Lazy, env: Env | undefined): boolean => {
+    let known = aloneAt.get(it);
+    if (known === undefined) aloneAt.set(it, (known = new Map()));
+    const before = known.get(placeOf(env));
+    if (before !== undefined) return before;
+    const met = new Map<V, Set<object | undefined>>();
+    const toRead: (readonly [V, Env | undefined])[] = [[it, env]];
+    let is = true;
+    for (let next = toRead.pop(); is && next !== undefined; next = toRead.pop()) {
+      const [v, at] = next;
+      let places = met.get(v);
+      if (places === undefined) met.set(v, (places = new Set()));
+      if (places.has(placeOf(at))) continue;
       places.add(placeOf(at));
-      f.params.forEach((p) => own.add(p));
-      return free(f.body, at);
-    };
-    return it instanceof Fn ? within(it, env) : free(it, env);
+      for (const x of open(v)) {
+        if (x instanceof Param) {
+          const p = paramOf(x, at);
+          if (p === undefined || !("given" in p)) is = false;
+          else toRead.push([p.given, undefined]);
+        } else {
+          // A name a block inside it binds is not found here, or stands for one around it: that errs on the safe side.
+          const n = look(x, at);
+          if (n === undefined || "tied" in n) continue;
+          if ("fn" in n) toRead.push([n.fn, n.env]);
+          else is = false;
+        }
+      }
+    }
+    known.set(placeOf(env), is);
+    return is;
   };
   const use = (n: Node & { readonly args: readonly Node[] }, callee: Func, from: Func, fn: Fn, env: Env | undefined): Node => {
     sites.push({ args: n.args as Node[], written: n.args.length, callee, from });

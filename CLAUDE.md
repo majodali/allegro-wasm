@@ -14,7 +14,7 @@ Node 22, after `npm ci`.
 - `npm run typecheck`
 - `npm test`: the whole suite, about 40 s
 - `bash compile/m4.sh [Allegro path or URL]`: the check on the standard language's programs (`m4`), about
-  20 s, and 3 minutes the first time, for records it then keeps in `dist/`. It clones Allegro at the pinned
+  35 s, and 3 minutes the first time, for records it then keeps in `dist/`. It clones Allegro at the pinned
   commit (from GitHub if no path is given) and only reads it.
 - `npm run bench`: timings. Only valid on a quiet computer.
 - `npm run survey`: writes to `survey/made/`, which git ignores
@@ -34,11 +34,11 @@ Node 22, after `npm ci`.
   (`compile/MACHINE.md`, "When to compile and enter").
 - So far the user has approved each step, and each commit, before it was made.
 
-## Where it stands (2026-12-24)
+## Where it stands (2026-12-25)
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
 1 to 4 of the plan are done. The machine can now call compiled code itself, as the kernel variant `compiled`
-(`compile/enter.ts`); `machine` stays the default. 106 of 106 tests pass, and every corpus and `m4` program does
+(`compile/enter.ts`); `machine` stays the default. 109 of 109 tests pass, and every corpus and `m4` program does
 what it states on the new variant. Whole programs run about 20 to 200 times faster where compiled code can answer
 the outermost calls, and 1.3 to 4 times where recursion is too deep for the host's stack. Where it can only answer small
 calls they may be up to 40% slower.
@@ -54,10 +54,9 @@ written (`compile/instances.ts`).
 1. An entry of an answer that nothing has read, given back still put off.
 2. A primitive handed over as a value, and a function made in compiled code given back in an answer.
    Both go to the machine now.
-3. The 14 `m4` functions that are too large (`LARGEST` in `compile/lower.ts`): why has not been looked at.
-   Six more handle a primitive, a key or a cell as a value, and two call a module. The reason given for a
-   function is only the first one met, so what is behind it shows only once that is compiled.
-4. Later: deep recursion, and the Wasm decision (step 5 of the plan).
+   Of 148 `m4` functions 8 are not compiled: six handle a primitive, a key or a cell as a value, and two
+   call a module. No function there is too large any more (`compile/README.md`, "Checked").
+3. Later: deep recursion, and the Wasm decision (step 5 of the plan).
 
 **Open:**
 

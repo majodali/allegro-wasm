@@ -113,12 +113,20 @@ larger surveyed inputs, and the specialized random programs, are compared with t
   they state.
 
 The three programs of `m4` are in the standard language, whose engine is not copied. `m4.sh` runs them
-in a copy of Allegro, each in a process of its own, against both kernels: every answer agreed. Of 148 functions, 126 are compiled.
-Compiled code answers 1,514 of the calls made on the machine kernel and 1,621 of those on the reference
-kernel. The machine answers 154 and 34: some refuse, some give a function made in
-them, and some are handed what is not compiled. Of the 22
-not compiled, 14 are too large, 6 handle a primitive, a key or a cell as a value, and 2 call a module.
+in a copy of Allegro, each in a process of its own, against both kernels: every answer agreed. Of 148 functions, 140 are compiled.
+Compiled code answers 1,916 of the calls made on the machine kernel and 2,048 of those on the reference
+kernel. The machine answers 294 and 109: some refuse, some give a function made in
+them, and some are handed what is not compiled (140 and 105 of them). Of the 8
+not compiled, 6 handle a primitive, a key or a cell as a value, and 2 call a module.
 The reason given for a function is only the first one met.
+
+14 more were refused as too large until it was asked why. They were not: a type of the standard language holds methods that
+read types, itself among them, and `equal(Int)`, once worked out, was compiled again at each place it was
+met from, over 300 times. A function, or a value put off, that leaves no parameter and no name open is the same
+wherever it stands, and is now compiled once (`openIn` in `lower.ts`). Those 14 have about 5,000 parts, where 20,000 is the limit.
+Which constants may decide a claim is now worked out once for all of them too. Together that took the compiling done by
+the variant `compiled` in `types.alg` from 1.0 to 0.3 s in a process just started. Run again in the same process, the program takes
+1.8 to 2.2 s where it took 2.5 to 2.9. The machine alone takes 1.6 to 2.0: these programs are still too short to gain.
 
 88 faults were put into the compiler on purpose, 45 of them in what handles fields and 12 in what
 handles functions handed over. Tests were added for those that got past at first, and all but five are
@@ -143,6 +151,11 @@ what other code does as well, or make the list of what a claim may rest on longe
 Steps are compared as well: none of these programs or functions takes more than on the machine, unless it is refuted. Of 31
 faults put into what counts them, 28 are caught. The other three matter to budgets above 2^30 steps, to
 when compiled code is given up after calls that rest on a sample, and to a step for each constant.
+
+Of 27 faults put into what tells whether a part reads anything around it, and which constants may decide a claim, 17 are caught, two of
+them by tests added for it. Of the other ten, five only cost time or lift a limit. The other five matter only to a value
+put off, or one that carries a field, with a parameter around it still open. Over all the tests that was met 6 times, and
+none of them told the fault.
 
 When a function is entered, and what is kept from one call to the next: of 32 faults, 25 are caught. The other seven change no
 answer and no claim that was found: three only cost time or make a list longer, and four are in safeguards, for what

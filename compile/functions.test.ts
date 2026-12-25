@@ -218,3 +218,48 @@ test("what is applied, and what it is given, keep the fields they carry", () => 
   for (const name of ["gives", "used"]) numbers(name, [[fn("marked"), { host: [4n] }]]);
   numbers("carrier", [[n(3n)]]);
 });
+
+test("types that hold methods that read them, and each other, are compiled once each, also when worked out before", () => {
+  const text = [
+    "typed(v, t) => {value: v, type: t}",
+    "other(t, u, b) => if b.type.name == t.name then b.value else b.value * u.scale",
+    "same(t, u) => (a, b) => typed(if a.value == other(t, u, b) then t.scale else u.scale, t)",
+    "adds(t, u) => (a, b) => typed(a.value * t.scale + other(t, u, b), u)",
+    "listed(l, i, out) => if i == count(l) then out else listed(l, i + 1, put(out, [], l[i]))",
+    "One = {name: \"One\", scale: 3, members: listed([same(One, Two), adds(One, Two), a => typed(a.value, Three)], 0, [])}",
+    "Two = {name: \"Two\", scale: 5, members: listed([same(Two, Three), adds(Two, Three), a => typed(a.value, One)], 0, [])}",
+    "Three = {name: \"Three\", scale: 7, members: listed([same(Three, One), adds(Three, One), a => typed(a.value, Two)], 0, [])}",
+    "call(i, a, b) => a.type.members[i](a, b)",
+    "export f(x, y) => call(0, call(1, call(1, typed(x, One), typed(y, Two)), typed(y, One)), typed(x, Three)).value * 1000 + call(1, typed(x, Three), typed(y, One)).value",
+    "export ready() => f(1, 2)",
+    "",
+  ].join("\n");
+  // `calls` has the machine work `ready` out first, and with it the three types.
+  assert.deepEqual([...new Set(calls(text, "f", [[n(3n), n(2n)], [n(0n), n(0n)], [n(7n), n(-4n)]]).by)], ["numbers"]);
+});
+
+test("a function made in two places reads what is around it in each, also through a value that holds itself", () => {
+  const text = [
+    "make(n) =>",
+    "  t = {n: n, up: x => x + t.n, near: x => t.up(x) * t.n}",
+    "  t",
+    "kept(n) =>",
+    "  up(x) => if x > n then n else up(x + n)",
+    "  {up: up, both: (x, m) => (y => up(y) * n + m)(x)}",
+    "Two = make(2)",
+    "Five = kept(5)",
+    "export f(x, a, b) => (make(a).near(x) * 1000 + make(b).near(x)) * 1000 + Two.near(x)",
+    "export g(x, a) => (h => h(x) * 1000 + h(a))(y => (z => z * a + y)(x))",
+    "export h(x, a, b) => (kept(a).both(x, b) * 1000 + kept(b).both(x, a)) * 1000 + Five.both(x, a)",
+    "export through(x) =>",
+    "  deep(y) => y + x",
+    "  mid(y) => deep(y) * 2",
+    "  {a: mid(1), b: 2}.a",
+    "export ready() => f(1, 2, 3) + h(1, 2, 3)",
+    "",
+  ].join("\n");
+  const numbers = (name: string, tries: readonly (readonly Arg[])[]): void => assert.deepEqual([...new Set(calls(text, name, tries).by)], ["numbers"], name);
+  for (const name of ["f", "h"]) numbers(name, [[n(3n), n(2n), n(5n)], [n(1n), n(7n), n(4n)]]);
+  numbers("g", [[n(3n), n(2n)], [n(-1n), n(9n)]]);
+  numbers("through", [[n(3n)], [n(8n)]]);
+});
