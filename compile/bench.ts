@@ -62,6 +62,8 @@ const programs = {
   "300 functions made, each called 200 times": "capability output\nsum(f, i, acc) => if i == 0 then acc else sum(f, i - 1, acc + f(i))\ngo(i) =>\n  output.write(int.text(sum((x) => x * i + 1, 200, 0)))\n  if i == 0 then 0 else go(i - 1)\ngo(299)\n",
   "300 functions made that call themselves 200 times": "capability output\ngo(i) =>\n  add(n, acc) => if n == 0 then acc else add(n - 1, acc + i)\n  output.write(int.text(add(200, 0)))\n  if i == 0 then 0 else go(i - 1)\ngo(299)\n",
   "3,000 functions made and handed over": "capability output\ntwice(f, x) => f(f(x))\ngo(i, acc) => if i == 0 then say(acc) else go(i - 1, twice((x) => x + i, acc))\nsay(n) => output.write(int.text(n))\ngo(3000, 0)\n",
+  "a primitive handed over, 100,000 turns": "capability output\nfold(f, i, acc) => if i == 0 then acc else fold(f, i - 1, f(acc, i))\noutput.write(int.text(fold(int.add, 100000, 0)))\n",
+  "a function handed over, 100,000 turns": "capability output\nfold(f, i, acc) => if i == 0 then acc else fold(f, i - 1, f(acc, i))\noutput.write(int.text(fold((a, b) => a + b, 100000, 0)))\n",
 };
 console.log("whole programs: machine, calling compiled code");
 for (const [name, text] of Object.entries(programs)) {

@@ -82,9 +82,16 @@ being changed. Each function is compiled once for code that meets fields and onc
 
 - It is compiled as a function used as a value: an argument it may not need is handed over unevaluated.
 - Where it meets fields and what called it does not, the call is compiled again for fields.
-- Where it is not compiled, or a primitive is handed over, the call goes to the machine, which is told
-  why (`what it was handed is not compiled: ...`).
+- Where it is not compiled, the call goes to the machine, which is told why (`what it was handed is not compiled: ...`).
 - Answered as it was, it goes back as the kernel's own function.
+- **A primitive is a value too**, handed over or written: it is compiled as a function that calls it (`callingOf` in
+  `lower.ts`), and goes back as the primitive. The machine refutes a field written on one, and so compiled code refuses it.
+  One that is not compiled, that performs an effect or orders effects, is not called in compiled code.
+- **What a call of one gives does not pile up.** In `fold(f, i - 1, f(acc, i))`, `f` may not need what it is given, so
+  its call is put off, and after some thousand turns the host's stack ran out. A function that only does a little work that can
+  neither refuse nor go on for long also has `now` (`runtime-js.ts`): it gives its value from arguments that
+  are at hand, and otherwise the call is put off as before. What the machine hands over counts as at hand where it is worked
+  out and is bits, a symbol or a function without fields. A function that reads one around it, and is made in compiled code, has no `now` yet.
 
 ## Not yet
 
@@ -107,8 +114,8 @@ larger surveyed inputs, and the specialized random programs, are compared with t
   with what it was given (the first 20 calls of each). Of 314 functions, 244 are compiled. The other
   70 perform effects or order them, use a claim's outcome as a value, or hold a private key.
 - A call answered by the machine must have a known reason: it refuses, it was handed what is not
-  compiled, the answer holds a function, or an argument waits or carries the outcome of a claim. 14 calls
-  are handed what is not compiled: a primitive (4), or a function that uses one as a value (10).
+  compiled, the answer holds a function, or an argument waits or carries the outcome of a claim. 10 calls
+  are handed what is not compiled: a function that writes output.
 - 33 programs that only write lines are compiled whole, before the machine has run them, and give the lines
   they state.
 
@@ -117,7 +124,8 @@ in a copy of Allegro, each in a process of its own, against both kernels: every 
 Compiled code answers 1,916 of the calls made on the machine kernel and 2,048 of those on the reference
 kernel. The machine answers 294 and 109: some refuse, some give a function made in
 them, and some are handed what is not compiled (140 and 105 of them). Of the 8
-not compiled, 6 handle a primitive, a key or a cell as a value, and 2 call a module.
+not compiled, three write output, three use `then`, which orders effects, and 2 call a module. All of the 140 and 105 are
+handed a function that writes output.
 The reason given for a function is only the first one met.
 
 14 more were refused as too large until it was asked why. They were not: a type of the standard language holds methods that
@@ -166,6 +174,10 @@ safeguards for what was not found to happen. Beside the tests, a throwaway scrip
 functions in a body and hand them about: compiled code answered about 50,000 of their calls, with the same lines and claims as the
 machine alone. 1,544 others, most of which refute, had the same lines and refutations too. In three of those, a claim that a refutation
 ended was counted another way: which one it reaches first may differ. That was so before.
+
+Primitives as values, and what is worked out early because it is at hand: of 26 faults, 16 are caught, six of them by tests added for
+it. The other ten change no answer: they cost time, or leave more to the machine. 450 programs made at random hand small functions and
+primitives about, with arguments that refuse and are not all needed; 4,500 more, by a throwaway script, agreed too.
 
 ## Measured
 
@@ -220,3 +232,12 @@ make them where the machine evaluates:
 | 3,000 functions made and handed over | 110 ms | 133 ms | 123 ms |
 
 The machine's times are from the run beside the column "before". The other programs did not change by more than two runs differ.
+
+On 2026-12-26, before primitives were values and what is at hand was worked out early, and after:
+
+| Program | Machine | Compiled code, before | Compiled code, now |
+|---|---|---|---|
+| `fold(int.add, 100000, 0)` | 1,930 ms | 2,255 ms | 18 ms |
+| `fold((a, b) => a + b, 100000, 0)` | 2,514 ms | 3,890 ms | 18 ms |
+
+The other programs did not change by more than two runs differ.

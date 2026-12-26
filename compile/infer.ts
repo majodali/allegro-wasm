@@ -178,7 +178,7 @@ function demands(funcs: readonly Func[]): Map<Func, Set<Use>[]> {
 export function harmless(n: Node, f: Func): boolean {
   switch (n.op) {
     case "word": case "text": case "truth": case "symbol": case "function": case "structure": return true;
-    case "constant": return n.func.body.op === "structure" || (n.func.body.op === "write" && harmless(n.func.body, n.func)) || (n.func.body.op === "constant" && n.func.body.func !== n.func && harmless(n.func.body, f));
+    case "constant": return n.func.body.op === "structure" || n.func.body.op === "function" || (n.func.body.op === "write" && harmless(n.func.body, n.func)) || (n.func.body.op === "constant" && n.func.body.func !== n.func && harmless(n.func.body, f));
     case "param": return !f.lazy.has(n.index);
     // A symbol carries no field: writing one on it is refused.
     case "write": {

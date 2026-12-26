@@ -24,6 +24,17 @@ export const bytesText = (bytes: Uint8Array): string => {
   return t;
 };
 
+const calling = new WeakMap<object, Fn>();
+/** A primitive as a value is compiled as the function that calls it with what it is given: one for each primitive. */
+export const callingOf = (p: Prim | KernelPrim): Fn => {
+  let fn = calling.get(p);
+  if (fn === undefined) {
+    const params = Array.from({ length: p instanceof Prim ? p.declaration.arity : p.arity }, (_, i) => new Param(`a${i}`));
+    calling.set(p, (fn = new Fn(params, new Expr(p, params))));
+  }
+  return fn;
+};
+
 /** The place of a function that is the same wherever it stands. */
 const ANYWHERE = {};
 
@@ -261,6 +272,7 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false, count
   };
   /** A value of the program around the function, or a structure that reads nothing: one for all that use it. */
   const [names, structures, carriers, putOff] = [new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>(), new Map<V, Node>()];
+  const primitives = new Map<V, Node>();
   /** Where a value put off is read: in its own scope, and then where it stands. One place for each, so that it is compiled once. */
   const scopes = new Map<Lazy, Map<object | undefined, Env>>();
   const scopeOf = (v: Lazy, around: Env | undefined): Env => {
@@ -470,7 +482,9 @@ export function lower(k: Kernel, root: Fn, fields = false, handed = false, count
       const s: Node = { op: "structure", keys: keyed ? (keys as Sym[]) : undefined, args: v.entries.map(([, e]) => node(e, env, f)) };
       return closed(s) ? constantOf(structures, v, "a structure", () => s, v.fields === undefined ? sourceOf(v, env) : undefined) : s;
     }
-    if (!(v instanceof Expr)) throw new Unsupported("it handles a primitive, a key or a cell as a value");
+    // Where it is answered it goes back as the primitive, its source.
+    if (v instanceof Prim || v instanceof KernelPrim) return constantOf(primitives, v, "a primitive as a value", (f) => asValue(callingOf(v), undefined, "a primitive", f), v);
+    if (!(v instanceof Expr)) throw new Unsupported("it handles a key or a cell as a value");
 
     const head = primitiveOf(value(v.fn), env);
     const part = (x: V): Node => node(x, env, f);

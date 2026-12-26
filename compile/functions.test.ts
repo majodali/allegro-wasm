@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createKernelOf } from "../next/kernel/create.js";
 import type { Kernel, Value } from "../next/kernel/interface.js";
+import { createCompiling } from "./enter.js";
 import { compile } from "./index.js";
-import { exported, shown, specialize, STEPS, value, type Host } from "./support.js";
+import { chance, exported, shown, specialize, STEPS, value, type Host } from "./support.js";
 
 /** An argument: a value, a function the text exports, or what one of those gives. */
-type Arg = { readonly host: Host } | { readonly fn: string } | { readonly made: string; readonly args: readonly Arg[] };
+type Arg = { readonly host: Host } | { readonly kernel: string } | { readonly fn: string } | { readonly made: string; readonly args: readonly Arg[] };
 
 const answered = (k: Kernel, f: Value, args: readonly Value[]): string => {
   const r = k.evaluate(k.expression(f, [...args]), STEPS);
@@ -26,6 +27,7 @@ function calls(text: string, name: string, tries: readonly (readonly Arg[])[]): 
     if (here.has("ready")) k.evaluate(k.expression(here.get("ready")!, []), STEPS);
     const arg = (a: Arg): Value => {
       if ("host" in a) return value(k, a.host);
+      if ("kernel" in a) return k.kernelPrimitive(a.kernel);
       if ("fn" in a) return here.get(a.fn)!;
       return k.current(k.evaluate(k.expression(here.get(a.made)!, a.args.map(arg)), STEPS).value);
     };
@@ -262,4 +264,170 @@ test("a function made in two places reads what is around it in each, also throug
   for (const name of ["f", "h"]) numbers(name, [[n(3n), n(2n), n(5n)], [n(1n), n(7n), n(4n)]]);
   numbers("g", [[n(3n), n(2n)], [n(-1n), n(9n)]]);
   numbers("through", [[n(3n)], [n(8n)]]);
+});
+
+const PRIMITIVE_TEXT = [
+  "nothing(on) => []",
+  "mark = register(`type, nothing)",
+  "export ready() => mark(0, 1)",
+  "export call(f, x) => f(x)",
+  "export call2(f, x, y) => f(x, y)",
+  "export call3(f, x, y, z) => f(x, y, z)",
+  "export all(f, l) => apply(f, l)",
+  "export fold(f, l, i, acc) => if i == count(l) then acc else fold(f, l, i + 1, f(acc, l[i]))",
+  "ops = {plus: int.add, less: int.lt, size: count, pick: int.mul}",
+  "export written(x, y) => if ops.less(x, y) then ops.plus(x, y) else ops.pick(x, y)",
+  "export chosen(c, x, y) => (if c then int.add else int.mul)(x, y)",
+  "export local(x) =>",
+  "  g = if x > 0 then int.neg else int.text",
+  "  fold2(f, n) => if n == 0 then x else f(fold2(f, n - 1), n)",
+  "  [g(x), fold2(int.sub, 4)]",
+  "export kinds(x) => [kind(int.add), kind(count), kind(x)]",
+  "export back(c) => if c then int.add else get",
+  "export inside(x) => {n: x, f: int.add, g: [count, x]}",
+  "export give(f) => {f: f}",
+  "export putIt(f) => put([1], [], f)",
+  "export marks(f, x) => carried(f(mark(x, 5)), `type, 0)",
+  "export holds(f) => carried(mark(f, 5), `type, 0)",
+  "export own(c, x) => if c then x else carried(mark(int.add, x), `type, 0)",
+  "export plain(f) => carried(f, `type, 7)",
+  "export writes(f, x) => carried(f(x, 5), `type, 0)",
+  "export writer() => mark",
+  "export equal(f, g) => f == g",
+  "export safe(f, x) => f(true, x, 1 / 0)",
+  "",
+].join("\n");
+/** What the text makes of these: a primitive reaches a function from the text only. */
+const prim = (name: string): Arg => ({ fn: name });
+const PRIMS = [["add", "int.add"], ["neg", "int.neg"], ["text", "int.text"], ["half", "float.div"], ["size", "count"], ["get2", "get"], ["apply2", "apply"], ["kind1", "kind"], ["also2", "also"], ["toInt", "bits.int"]].map(([name, is]) => `export ${name} = ${is}\n`).join("");
+const primitives = (name: string, tries: readonly (readonly Arg[])[]) => calls(PRIMITIVE_TEXT + PRIMS, name, tries);
+
+test("a primitive is a value: handed over, chosen, held in a structure, and applied to a list", () => {
+  const list: Arg = { host: [1n, 2n, 3n] };
+  for (const [name, tries] of [
+    ["call", [[prim("neg"), n(3n)], [prim("text"), n(3n)], [prim("size"), list], [prim("kind1"), list], [prim("kind1"), prim("add")]]],
+    ["call2", [[prim("add"), n(3n), n(4n)], [{ kernel: "join" }, { host: "a" }, { host: "b" }], [prim("get2"), list, n(1n)], [{ kernel: "same" }, n(3n), n(3n)], [prim("also2"), n(1n), n(2n)], [prim("half"), { host: 3 }, { host: 0.5 }], [prim("apply2"), prim("add"), { host: [3n, 4n] }]]],
+    ["call3", [[{ kernel: "if" }, { host: true }, n(1n), n(2n)], [{ kernel: "if" }, { host: false }, n(1n), n(2n)]]],
+    ["all", [[prim("add"), { host: [5n, 6n] }], [prim("neg"), { host: [5n] }]]],
+    ["fold", [[prim("add"), list, n(0n), n(0n)], [prim("get2"), { host: [0n, 1n] }, n(0n), { host: [[7n, 8n]] }]]],
+    ["written", [[n(2n), n(3n)], [n(3n), n(3n)], [n(4n), n(3n)]]],
+    ["chosen", [[{ host: true }, n(3n), n(4n)], [{ host: false }, n(3n), n(4n)]]],
+    ["local", [[n(3n)], [n(-3n)]]],
+    ["kinds", [[n(3n)], [prim("add")]]],
+    // What it is not given where it does not need it is not evaluated.
+    ["safe", [[{ kernel: "if" }, n(4n)]]],
+  ] as const) assert.deepEqual([...new Set(primitives(name, tries as readonly (readonly Arg[])[]).by)], ["numbers"], name);
+  assert.ok(primitives("call2", [[prim("add"), n(2n ** 60n), n(1n)]]).by.every((x) => x === "bigint"));
+});
+
+test("a primitive goes back as itself", () => {
+  for (const [name, tries] of [["back", [[{ host: true }], [{ host: false }]]], ["inside", [[n(1n)]]], ["give", [[prim("add")], [{ kernel: "if" }], [{ kernel: "claim" }]]], ["putIt", [[prim("neg")]]]] as const) {
+    assert.deepEqual([...new Set(primitives(name, tries as readonly (readonly Arg[])[]).by)], ["numbers"], name);
+  }
+  const k = createKernelOf("machine");
+  const here = exported(k, PRIMITIVE_TEXT + PRIMS);
+  k.evaluate(k.expression(here.get("ready")!, []), STEPS);
+  const c = compile(k, here.get("back")!);
+  assert.ok(c.ok);
+  const a = c.call([value(k, true)], STEPS);
+  assert.deepEqual([a.by, k.current(a.value) === k.current(here.get("add")!)], ["numbers", true]);
+});
+
+test("a primitive carries no field, hands none on, and may be what writes one", () => {
+  assert.deepEqual([...new Set(primitives("marks", [[prim("neg"), n(3n)], [prim("text"), n(3n)]]).by)], ["numbers"]);
+  assert.deepEqual([...new Set(primitives("plain", [[prim("neg")]]).by)], ["numbers"]);
+  assert.deepEqual([...new Set(primitives("writes", [[{ made: "writer", args: [] }, n(3n)]]).by)], ["numbers"]);
+  // The machine refutes a field written on one. Specializing may lose that (survey/refusal.ts), so the first is asked: as written.
+  assert.equal(primitives("holds", [[prim("neg")]]).by[0], "machine");
+  assert.equal(primitives("own", [[{ host: false }, n(3n)]]).by[0], "machine");
+});
+
+test("a primitive the machine refuses, or that is not compiled, leaves the call to it", () => {
+  const { by, why } = primitives("call", [[prim("add"), n(1n)], [{ kernel: "refuse" }, n(1n)], [prim("neg"), { host: true }], [{ kernel: "claim" }, { host: true }], [prim("toInt"), { host: "abc" }]]);
+  assert.deepEqual([...new Set(by)], ["machine"]);
+  assert.deepEqual([...new Set(why)].filter((x) => x.includes("not compiled")), ["what it was handed is not compiled: it uses the outcome of a claim as a value", "what it was handed is not compiled: the primitive bits.int is not compiled"]);
+  assert.deepEqual([...new Set(primitives("equal", [[prim("add"), prim("add")]]).by)], ["machine"]);
+});
+
+test("small functions and primitives handed over, made at random, answer as on both kernels", () => {
+  const some = chance(26);
+  const pick = <T>(l: readonly T[]): T => l[some(l.length)];
+  const prims = ["int.add", "int.sub", "int.mul", "int.div", "int.mod", "get", "count", "kind", "int.neg", "int.lt", "int.text"];
+  /** An expression over these names. Many refuse, and only some of those are needed. */
+  const expr = (names: readonly string[], deep: number): string => {
+    const e = (): string => expr(names, deep - 1);
+    if (deep === 0 || some(5) === 0) return pick([...names, ...names, "0", "1", "2", "9007199254740991", "[4, 1, 2]", "1 / 0", "true", "\"text of 8\""]);
+    return pick([
+      () => `(${e()} ${pick(["+", "-", "*"])} ${e()})`, () => `(if ${e()} ${pick(["<", "==", ">"])} ${e()} then ${e()} else ${e()})`, () => `get(${e()}, ${e()})`,
+      () => `get([${e()}, ${e()}], ${e()})`, () => `(x => ${expr([...names, "x"], deep - 1)})(${e()})`, () => `${pick(["f", "g"])}(${e()}, ${e()})`,
+    ])();
+  };
+  let numbers = 0;
+  for (let i = 0; i < 150; i++) {
+    const body = (names: readonly string[]): string => expr(names, 2).replace(/\b[fg]\(/g, "h(");
+    const over = (): string => (some(3) === 0 ? pick(prims) : `(a, b) => ${body(["a", "b", "n"])}`);
+    const text = [
+      "h(a, b) => a",
+      "use2(f, g, x, y) => if x > 3 then f(x, g(y, x)) else g(f(y, 1 / 0), x)",
+      "fold(f, i, acc) => if i == 0 then acc else fold(f, i - 1, f(acc, i))",
+      `over(f, g, n, m) => ${expr(["n", "m"], 3)}`,
+      `export t(n, m) => use2(${over()}, ${over()}, n, m)`,
+      `export u(n, m) => fold(${over()}, m, n)`,
+      `export v(n, m) => over(${over()}, ${over()}, n, m)`,
+      "",
+    ].join("\n");
+    for (const name of ["t", "u", "v"]) {
+      const k = createKernelOf("machine");
+      const ref = createKernelOf("reference");
+      const calling = createCompiling(0);
+      const [here, there, inside] = [exported(k, text), exported(ref, text), exported(calling, text)];
+      const c = compile(k, here.get(name)!);
+      for (const args of [[5n, 3n], [2n, 4n]]) {
+        const given = (to: Kernel): Value[] => args.map((x) => value(to, x));
+        const want = answered(k, here.get(name)!, given(k));
+        assert.equal(answered(ref, there.get(name)!, given(ref)), want, text);
+        assert.equal(answered(calling, inside.get(name)!, given(calling)), want, text);
+        if (!c.ok) continue;
+        const a = c.call(given(k), STEPS);
+        assert.equal(shown(k, a.value, a.refuted), want, `${name}(${args}) by ${a.by} in\n${text}`);
+        if (a.by !== "machine") numbers++;
+      }
+    }
+  }
+  assert.ok(numbers > 200, `${numbers} answered by compiled code`);
+});
+
+test("what is worked out early because it is at hand refuses where the machine refuses", () => {
+  const text = [
+    "nothing(on) => []",
+    "mark = register(`type, nothing)",
+    "export ready() => mark(0, 1)",
+    "carries(x, m) => if x > 0 then carried(m, `type, 0) else x",
+    "needs(x, m) => if x > 0 then m else x",
+    "export marks(p, x) => carries(x, mark(p, x))",
+    "export few(f, x) => needs(x, f(x))",
+    "export item(l, at, x) => needs(x, l[at])",
+    "export given(f, l, at, x) => needs(x, f(l, at))",
+    "export itself(f, x) => needs(x, f(f))",
+    "export calls(g) => g(g)",
+    "export first(a, b) => a",
+    "export one(a) => a",
+    "export neg = int.neg",
+    "export at(l, i) => l[i]",
+    "",
+  ].join("\n");
+  // This one would never end.
+  assert.deepEqual([...new Set(calls(text, "itself", [[fn("calls"), n(0n)], [fn("one"), n(0n)]]).by)], ["numbers"]);
+  // One that is not needed stands in no function's way, and then the answer is compiled code's.
+  for (const [name, bad, good] of [
+    ["marks", [fn("neg")], [n(4n)]],
+    ["few", [fn("first")], [fn("one")]],
+    ...[{ host: "1" }, { host: true }, n(-1n), n(3n), { host: { symbol: "a" } }].flatMap((at: Arg) => [
+      ["item", [{ host: [7n, 8n, 9n] }, at], [{ host: [7n, 8n, 9n] }, n(1n)]],
+      ["given", [fn("at"), { host: [7n, 8n, 9n] }, at], [fn("at"), { host: [7n, 8n, 9n] }, n(1n)]],
+    ] as [string, Arg[], Arg[]][]),
+  ] as [string, Arg[], Arg[]][]) {
+    const by = (args: Arg[], x: bigint): string => calls(text, name, [[...args, n(x)]]).by[0];
+    assert.deepEqual([by(bad, 1n), by(bad, 0n), by(good, 1n), by(good, 0n)], ["machine", "numbers", "numbers", "numbers"], name);
+  }
 });

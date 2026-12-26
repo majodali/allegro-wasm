@@ -50,7 +50,7 @@ test("the speed programs are answered by compiled code, and no work is done twic
   assert.ok(parser.share < 0.25);
   const halving = await same(withSizes(typed, { squares: 1, letters: 1, halving: 1024 }));
   assert.ok(halving.share < 0.35);
-  assert.deepEqual(Object.keys(halving.left).sort(), ["an argument it needs may perform an effect or wait", "its answer has an entry put off"]);
+  assert.deepEqual(Object.keys(halving.left), ["an argument it needs may perform an effect or wait"]);
   // Too deep for the host's stack: the machine makes the first calls, and compiled code answers one of those after.
   const squares = await same(withSizes(typed, { squares: 2048, letters: 1, halving: 1 }));
   assert.ok(squares.left["the host's stack ran out"] <= 40 && squares.share < 0.5, `${squares.share}`);
@@ -475,14 +475,39 @@ test("a claim written in a function made in a body is counted once for all that 
   assert.ok(s.claims.length === 4 && s.answered >= 60 && s.left[ANEW] === undefined, JSON.stringify(s.left));
 });
 
-test("a function made with a primitive is compiled by itself, a few times and no more", async () => {
+test("the functions made with a primitive are compiled as one, whichever it is", async () => {
   const few = await same(turns("h(p) => (x) => p(x, i)\nsay(twice(h(int.add), 3))", 8));
   assert.ok(few.answered >= 8);
-  const many = await same(turns("h(p) => (x) => p(x, i)\nsay(twice(h(int.add), 3))", 40));
-  assert.ok(many.left[ANEW] >= 1 && many.compiled < 40, JSON.stringify(many.left));
+  const many = await same(turns("h(p) => (x) => p(x, i)\nsay(twice(h(if i % 2 == 0 then int.add else int.sub), 3))", 40));
+  assert.ok(many.left[ANEW] === undefined && many.answered >= 40 && many.compiled < 12, `${many.compiled} ${JSON.stringify(many.left)}`);
   // Called by the machine itself.
   const called = await same(turns("h(p) => (x) => p(x, i)\nf = h(int.add)\nsay(f(3))", 40));
   assert.ok(called.answered >= 4 && called.compiled < 12, `${called.compiled}`);
+});
+
+test("a primitive handed over is called in compiled code, and an effect or an order of effects is not", async () => {
+  const fold = await same(program(`fold(f, i, acc) => if i == 0 then acc else fold(f, i - 1, f(acc, i))\n${SAY}say(fold(int.add, 100, 0))\nsay(fold(int.mul, 15, 1))\nsay(fold(int.sub, 9, 100))`));
+  assert.deepEqual(fold.lines, ["5050", "1307674368000", "55"]);
+  assert.ok(fold.answered >= 3 && fold.share < 0.5, `${fold.answered} ${fold.share}`);
+  // One that performs an effect may be handed over where nothing needs it. Where it is needed the call is the machine's.
+  const held = await same(program(`pick(c, f, x) => if c then x else f(x)\n${SAY}say(pick(true, output.write, 3))\npick(false, output.write, "called")`));
+  assert.deepEqual(held.lines, ["3", "called"]);
+  assert.ok(held.answered >= 1);
+  assert.deepEqual([Object.keys(held.left), held.not], [["an argument it needs may perform an effect or wait"], { "it performs an effect: output.write": 1 }]);
+});
+
+test("what a function handed over gives does not pile up in a long loop where it takes little work", async () => {
+  const fold = "fold(f, i, acc) => if i == 0 then acc else fold(f, i - 1, f(acc, i))\n";
+  const over = "over(f, l, i, acc) => if i == count(l) then acc else over(f, l, i + 1, f(acc, l[i]))\nlist(i, l) => if i == 0 then l else list(i - 1, put(l, [], i))\n";
+  for (const [text, lines] of [
+    [`${fold}${SAY}say(fold(int.add, 20000, 0))`, ["200010000"]],
+    [`${fold}${SAY}say(fold((a, b) => if b > 5 then a + 1 else a - b, 20000, 7))`, ["19987"]],
+    [`${fold}${SAY}go(k) => fold((a, b) => a + b * k, 20000, 0)\nsay(go(3))\nsay(go(4))\nsay(go(5))`, ["600030000", "800040000", "1000050000"]],
+    [`${over}${SAY}say(over(int.add, list(20000, []), 0, 0))`, ["200010000"]],
+  ] as const) {
+    const s = await same(program(text));
+    assert.deepEqual([s.lines, s.answered >= 1, s.share < 0.35], [lines, true, true], `${text}: ${s.share} ${JSON.stringify(s.left)}`);
+  }
 });
 
 test("calls that wait for a call inside them are no failures", async () => {

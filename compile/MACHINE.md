@@ -89,7 +89,7 @@ compiled by itself, and all after it as one (`instances.ts`):
   which is compiled once. Each is handed its own, still put off where they are. The kernel is not changed for this.
 - What its own values rest on is kept with each, as with a structure. A claim in it is counted as the one written, as the machine does.
 - The first is compiled by itself, as many are made only once, and what is known of its values makes better code.
-- **Compiled each by itself, with the old limits:** one with a primitive among its own values, as compiled code takes none as a value.
+- One with a primitive among its own values is compiled so too, since primitives are values in compiled code.
 - **What it costs:** one of the block that calls itself by its name, or another function of the block, calls what it was handed, and not
   a function known when it was compiled. That is slower than in the first, and far faster than the machine.
 

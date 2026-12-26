@@ -124,15 +124,15 @@ class Shared {
 }
 
 /** A function as a value: whoever calls it hands over values of any kind, or what evaluates them. */
-function codeOf(f: Func, captured: readonly string[]): string {
+function codeOf(f: Func, captured: readonly string[], now?: string): string {
   const { own, args } = entered(f);
-  return `new Code((${own.join(", ")}) => ${as(`f${f.id}(${[...args, ...captured].join(", ")})`, f.result, "any")}, ${f.arity})`;
+  return `new Code((${own.join(", ")}) => ${as(`f${f.id}(${[...args, ...captured].join(", ")})`, f.result, "any")}, ${f.arity}${now === undefined ? "" : `, (${own.map((_, i) => `a${i}`).join(", ")}) => ${now}`})`;
 }
 /** The same for a function that is given its last parameters, so many, when it is made a value. */
-function closedOver(f: Func, last: number): string {
+function closedOver(f: Func, last: number, now?: string): string {
   const { own, args } = entered(f);
   const arity = f.arity - last;
-  return `(${own.slice(arity).join(", ")}) => new Code((${own.slice(0, arity).join(", ")}) => ${as(`f${f.id}(${args.join(", ")})`, f.result, "any")}, ${arity})`;
+  return `(${own.slice(arity).join(", ")}) => new Code((${own.slice(0, arity).join(", ")}) => ${as(`f${f.id}(${args.join(", ")})`, f.result, "any")}, ${arity}${now === undefined || last === 0 ? "" : `, (${own.slice(0, arity).map((_, i) => `a${i}`).join(", ")}) => { ${own.slice(arity).map((e, i) => `const a${arity + i} = seen(${e});`).join(" ")} return ${now}; }`})`;
 }
 function entered(f: Func): { readonly own: readonly string[]; readonly args: readonly string[] } {
   const own = Array.from({ length: f.arity }, (_, i) => `e${i}`);
@@ -145,7 +145,7 @@ const NONE: Held = new Set();
 /** Where a value goes: it is the function's, or it is put in a variable. */
 type Sink = "return" | Binding;
 
-function func(f: Func, mode: Mode, shared: Shared): string {
+function func(f: Func, mode: Mode, shared: Shared, nows: Map<Func, string>): string {
   const memo = new Map<Binding, Needs>();
   /** What counts a claim that holds, where claims are counted. */
   const counted = (site: object | undefined, put: (count: string) => string): string | undefined => (site === undefined ? undefined : put(`T(${shared.claims.number(site)})`));
@@ -248,7 +248,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
   };
 
   /** Code that gives a value of kind "any" where it is at hand, and undefined where it is not. It evaluates nothing that may run long or refuse. */
-  const ready = (n: Node, held: Held, room: { left: number }): string | undefined => {
+  const ready = (n: Node, held: Held, room: { left: number; /** For `now`: the parameters are what it is given. */ readonly given?: boolean }): string | undefined => {
     if (--room.left < 0) return undefined;
     /** The values of these, without the fields they carry. */
     const parts = (of: readonly Node[]): string[] | undefined => {
@@ -262,11 +262,16 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       case "function": return n.args.length === 0 ? expr(n, "any", held) : undefined;
       case "word": case "text": case "truth": case "symbol": return expr(n, "any", held);
       case "constant": return `c${n.func.id}`;
-      case "param": return f.lazy.has(n.index) ? `seen(p${n.index})` : expr(n, "any", held);
+      case "param":
+        if (room.given) return f.params[n.index] !== "any" && f.carries.has(n.index) ? `U(a${n.index})` : `a${n.index}`;
+        return f.lazy.has(n.index) ? `seen(p${n.index})` : expr(n, "any", held);
       case "bound": return held.has(n.binding) ? expr(n, "any", held) : ready(n.binding.value, held, room);
       case "let": return ready(n.body, held, room);
       case "get": {
-        if (n.args[1].op !== "symbol") return undefined;
+        if (n.args[1].op !== "symbol") {
+          const all = parts(n.args);
+          return all && `itemSeen(${all.join(", ")})`;
+        }
         const o = ready(n.args[0], held, room);
         const i = shared.symbol(n.args[1].symbol);
         shared.read.add(i);
@@ -277,6 +282,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
         return c === undefined || a === undefined || b === undefined ? undefined : `ifSeen(${c[0]}, ${a}, ${b})`;
       }
       case "write": {
+        if (room.given) return undefined;
         const x = ready(n.args[0], held, room);
         return x === undefined ? undefined : `carrySeen(${x}, k${shared.symbol(n.field)}, ${put(n.args[1], held)})`;
       }
@@ -284,6 +290,12 @@ function func(f: Func, mode: Mode, shared: Shared): string {
         if (n.args[1].op !== "symbol") return undefined;
         const [x, e] = [ready(n.args[0], held, room), ready(n.args[2], held, room)];
         return x === undefined || e === undefined ? undefined : `heldSeen(${x}, ${expr(n.args[1], "any", held)}, ${e})`;
+      }
+      case "apply": {
+        // One that asked others in turn might go on for long.
+        if (room.given) return undefined;
+        const to = parts([n.args[0]]);
+        return to && `nowOf(${to[0]}, ${n.args.length - 1})(${n.args.slice(1).map((a) => ready(a, held, room) ?? "undefined").join(", ")})`;
       }
       case "same": {
         const all = parts(n.args);
@@ -370,6 +382,8 @@ function func(f: Func, mode: Mode, shared: Shared): string {
   };
 
   const body = run(f.body, NONE, "    ", "return");
+  const now = f.asValue && f.captures.length === 0 ? ready(f.body, NONE, { left: 24, given: true }) : undefined;
+  if (now !== undefined) nows.set(f, now);
   // Where something evaluated later reads the parameters, each turn has its own.
   const own = loops && closes;
   const names = f.params.map((_, i) => i);
@@ -386,7 +400,7 @@ function func(f: Func, mode: Mode, shared: Shared): string {
       : f.each ? [`let c${f.id};\nfunction h${f.id}() { return f${f.id}(); }`]
       : f.constant ? [`let c${f.id};\nfunction h${f.id}() { return c${f.id} !== undefined ? c${f.id} : (c${f.id} = ${f.source !== undefined ? `from(f${f.id}(), sources[${f.id}])` : `f${f.id}()`}); }`]
       : []),
-    ...(f.asValue && f.captures.length === 0 ? [`const m${f.id} = ${codeOf(f, [])};`] : []),
+    ...(f.asValue && f.captures.length === 0 ? [`const m${f.id} = ${codeOf(f, [], now)};`] : []),
   ].join("\n");
 }
 
@@ -402,7 +416,9 @@ export interface Emitted {
 /** `symbols` and `claims`: how those already compiled on the same runtime number them. `last`: how many parameters `closed` takes. */
 export function emitJs(funcs: readonly Func[], mode: Mode, symbols = new Symbols(), claims = new Symbols(), last = 0): Emitted {
   const shared = new Shared(symbols, claims);
-  const text = funcs.map((f) => func(f, mode, shared)).join("\n");
+  const nows = new Map<Func, string>();
+  const text = funcs.map((f) => func(f, mode, shared, nows)).join("\n");
+  const now = nows.get(funcs[0]);
   const head = `"use strict";\nconst { ${runtimeNames(mode).join(", ")} } = RT;\nconst { constants, sources, asked } = HOST;\nlet q;\n`;
-  return { symbols: symbols.all, sources: funcs.map((f) => f.source), text: `${head}${shared.text()}\n${text}\nreturn { run: f0, value: ${codeOf(funcs[0], [])}, closed: ${closedOver(funcs[0], last)} };\n` };
+  return { symbols: symbols.all, sources: funcs.map((f) => f.source), text: `${head}${shared.text()}\n${text}\nreturn { run: f0, value: ${codeOf(funcs[0], [], now)}, closed: ${closedOver(funcs[0], last, now)} };\n` };
 }

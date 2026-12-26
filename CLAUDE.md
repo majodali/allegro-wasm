@@ -34,11 +34,11 @@ Node 22, after `npm ci`.
   (`compile/MACHINE.md`, "When to compile and enter").
 - So far the user has approved each step, and each commit, before it was made.
 
-## Where it stands (2026-12-25)
+## Where it stands (2026-12-26)
 
 Sessions in the cloud work on a branch `claude/...`, not on `main`; look there for what is newest. Steps
 1 to 4 of the plan are done. The machine can now call compiled code itself, as the kernel variant `compiled`
-(`compile/enter.ts`); `machine` stays the default. 109 of 109 tests pass, and every corpus and `m4` program does
+(`compile/enter.ts`); `machine` stays the default. 117 of 117 tests pass, and every corpus and `m4` program does
 what it states on the new variant. Whole programs run about 20 to 200 times faster where compiled code can answer
 the outermost calls, and 1.3 to 4 times where recursion is too deep for the host's stack. Where it can only answer small
 calls they may be up to 40% slower.
@@ -52,16 +52,16 @@ written (`compile/instances.ts`).
 **Proposed next, not yet agreed:**
 
 1. An entry of an answer that nothing has read, given back still put off.
-2. A primitive handed over as a value, and a function made in compiled code given back in an answer.
-   Both go to the machine now.
-   Of 148 `m4` functions 8 are not compiled: six handle a primitive, a key or a cell as a value, and two
-   call a module. No function there is too large any more (`compile/README.md`, "Checked").
-3. Later: deep recursion, and the Wasm decision (step 5 of the plan).
+2. A function made in compiled code given back in an answer. It goes to the machine now.
+3. Effects, to be discussed first: of 148 `m4` functions 8 are not compiled. Three write output, three use `then`,
+   and two call a module. All `m4` calls that are handed what is not compiled are handed a function that writes output.
+4. Work done early (`now`, `compile/README.md`, "Functions handed over") for a function that is made in compiled code and reads
+   one around it. In a long fold its calls still pile up, until the machine takes over.
+5. Later: deep recursion, and the Wasm decision (step 5 of the plan).
 
 **Open:**
 
-- Programs with fields or functions handed over have no timing. Otherwise speed has not changed since
-  step 3 (`compile/README.md`). Figures from two computers do not compare.
+- Programs with fields have no timing. Figures from two computers do not compare.
 - A few specialized random programs over fields, and one over data, are refused with "it reads a parameter
   of a function that is not in it". That is safe, as the machine answers, but the cause is not known.
 - Where a program is refuted, compiled code may count another claim as the one the refutation reached, or miss one.

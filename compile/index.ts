@@ -16,7 +16,7 @@ import { Bits, CellV, Fn, type Expr, KernelPrim, Lazy, NameRef, Prim, Quoted, St
 import { emitJs, Symbols } from "./emit-js.js";
 import { apart, type Shape } from "./instances.js";
 import { Unsupported, type Func, type Kind } from "./ir.js";
-import { bytesText, droppedByAll, lower } from "./lower.js";
+import { bytesText, callingOf, droppedByAll, lower } from "./lower.js";
 import { runtime, type Mode } from "./runtime-js.js";
 
 export interface Answer {
@@ -91,7 +91,7 @@ export const HANDED = "what it was handed is not compiled: ";
 
 interface Carried { readonly value: unknown; readonly name: Sym; readonly held: unknown; readonly rest: Carried | undefined; from: V | undefined }
 
-interface CodeValue { code: (...args: unknown[]) => unknown; readonly arity: number; from?: V; /** What it was compiled to, where it was handed over. */ made?: Made; /** What its own values rest on, where that is shared with others. */ reads?: Reads }
+interface CodeValue { code: (...args: unknown[]) => unknown; readonly arity: number; /** Its value from what is at hand (runtime-js.ts). */ now?: (...args: unknown[]) => unknown; from?: V; /** What it was compiled to, where it was handed over. */ made?: Made; /** What its own values rest on, where that is shared with others. */ reads?: Reads }
 /** The runtime (runtime-js.ts): the classes values are held in, and what reads them. */
 interface Runtime {
   readonly Thunk: new (f: () => unknown) => object;
@@ -136,6 +136,7 @@ const worldOf = (k: Kernel): World => {
   if (w === undefined) worlds.set(k, (w = { k, symbols: new Symbols(), claims: new Symbols(), tally: new Map(), fuel: new Fuel(), runtimes: {}, instances: new WeakMap(), shapes: new WeakMap(), kept: { plain: { numbers: new WeakMap(), bigint: new WeakMap() }, fields: { numbers: new WeakMap(), bigint: new WeakMap() } }, handed: { plain: new WeakMap(), fields: new WeakMap() } }));
   return w;
 };
+const isPrimitive = (v: unknown): v is Prim | KernelPrim => v instanceof Prim || v instanceof KernelPrim;
 const runtimeOf = (w: World, mode: Mode): Runtime => {
   const named = (name: string): V => (w.k.symbolData(name) as unknown as Quoted).inner;
   const kinds = { bits: named("bits"), symbol: named("symbol"), structure: named("structure"), function: named("function") };
@@ -144,7 +145,7 @@ const runtimeOf = (w: World, mode: Mode): Runtime => {
   const spelling = (s: Sym): string => bytesText(new TextEncoder().encode(s.fqn));
   const property = (s: Sym): string => `$${w.symbols.number(s)}`;
   const properties = { has: (s: Sym) => w.symbols.has(s), get: property };
-  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, tally: w.tally, fuel: w.fuel }));
+  return (w.runtimes[mode] ??= new Function("HOST", runtime(mode))({ INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, isPrimitive, atHand: (v: V) => atHand(w, v), tally: w.tally, fuel: w.fuel }));
 };
 
 /** The compiled functions in one way of holding an integer, on the runtime of their kernel. */
@@ -229,38 +230,42 @@ const make = (w: World, funcs: readonly Func[], mode: Mode, last = 0): Made => {
  * for the same fields, and called as it is. Where it is not compiled, the call that was given it goes to the
  * machine when it is first called. It goes back as the function it was.
  */
-function handedOver(fn: Fn, made: Made): CodeValue {
+function handedOver(f: Fn | Prim | KernelPrim, made: Made): CodeValue {
   const { world: w, mode } = made;
+  const fn = isPrimitive(f) ? callingOf(f) : f;
   const by = w.handed[made.fields ? "fields" : "plain"];
   let at = by.get(fn);
   if (at === undefined) by.set(fn, (at = {}));
   let c = at[mode];
   if (c === undefined) {
-    const it: CodeValue = (c = at[mode] = new made.Code((...args: unknown[]): unknown => (it.code = compiledFor(fn, made, it))(...args), fn.params.length));
-    it.from = fn;
+    const compiled = (): CodeValue => {
+      const { code, now } = compiledFor(fn, made, it);
+      return Object.assign(it, { code, now });
+    };
+    const it: CodeValue = (c = at[mode] = new made.Code((...args: unknown[]): unknown => compiled().code(...args), fn.params.length));
+    it.now = (...args) => compiled().now?.(...args);
+    it.from = f;
   }
   return c;
 }
-function compiledFor(fn: Fn, made: Made, it: CodeValue): (...args: unknown[]) => unknown {
+function compiledFor(fn: Fn, made: Made, it: CodeValue): Pick<CodeValue, "code" | "now"> {
+  const leaving = (why: unknown) => ({ code: (): never => { throw why; } });
   const { lent, instances } = made.world;
   if (lent !== undefined) {
     const written = lent.writtenOf(fn);
     const n = instances.get(written) ?? 0;
     // One function is compiled for each way of holding an integer, and for fields.
-    if (n >= 4 * INSTANCES) return () => { throw new NotHanded("it is made anew at each call"); };
+    if (n >= 4 * INSTANCES) return leaving(new NotHanded("it is made anew at each call"));
     const shared = n >= ALONE ? instanceOf(made.world, fn, lent) : undefined;
     if (shared !== undefined) {
       const version = shared.versions(made.fields);
-      if (typeof version === "string") {
-        const why = new NotHanded(version);
-        return () => { throw why; };
-      }
-      if (version.funcs[0].fields && !made.fields) return () => { throw CARRIES; };
+      if (typeof version === "string") return leaving(new NotHanded(version));
+      if (version.funcs[0].fields && !made.fields) return leaving(CARRIES);
       it.made = version.in(made.mode);
       // Its own values are read once for all calls, as the entries of a structure are.
       const reads = (it.reads = new Reads(true, true));
       const at = it.made;
-      return at.closed(...shared.own.map((v) => waiting(v, at, reads))).code;
+      return at.closed(...shared.own.map((v) => waiting(v, at, reads)));
     }
     instances.set(written, n + 1);
   }
@@ -269,26 +274,24 @@ function compiledFor(fn: Fn, made: Made, it: CodeValue): (...args: unknown[]) =>
     funcs = lower(made.world.k, fn, made.fields, true, lent !== undefined);
   } catch (e) {
     if (!(e instanceof Unsupported)) throw e;
-    const why = new NotHanded(e.message);
-    return () => { throw why; };
+    return leaving(new NotHanded(e.message));
   }
   // It meets fields, and what calls it may not: that is compiled again, for fields, and calls it again.
-  if (funcs[0].fields && !made.fields) return () => { throw CARRIES; };
+  if (funcs[0].fields && !made.fields) return leaving(CARRIES);
   it.made = make(made.world, funcs, made.mode);
-  return it.made.value.code;
+  return it.made.value;
 }
 
 /**
  * An instance of a function made in a body, by what all of them are compiled as. Undefined where it is not one, or
- * is not compiled so: where it differs in more than the values it was made with, or one is a primitive, which only a function
- * compiled for it can call.
+ * is not compiled so: where it differs in more than the values it was made with.
  */
 function instanceOf(w: World, fn: Fn, lent: Lent): { readonly versions: (fields: boolean) => Version | string; readonly own: readonly V[] } | undefined {
   const written = lent.writtenOf(fn);
   if (written === fn || w.k.moduleOf(written as unknown as Value) !== undefined) return undefined;
   let known = w.shapes.get(written);
   const it = apart(written, fn, known?.shape);
-  if (it === undefined || it.own.some((v) => { const x = settled(v); return x instanceof Prim || x instanceof KernelPrim; })) return undefined;
+  if (it === undefined) return undefined;
   if (known === undefined) w.shapes.set(written, (known = { shape: it.shape, versions: versionsOf(w, it.shape.fn, true, it.own.length) }));
   return { versions: known.versions, own: it.own };
 }
@@ -326,6 +329,21 @@ const settled = (v: V, rests?: Reads): V | undefined => {
     } else return v;
   }
 };
+/**
+ * True where what was handed over is worked out, and can be taken at once though nothing may need it: that costs next to
+ * nothing, refuses nothing, and makes no claim weaker.
+ */
+function atHand(w: World, v: V): boolean {
+  const rests = new Reads(false, w.lent !== undefined);
+  try {
+    const x = settled(v, rests);
+    return x instanceof Bits ? x.fields === undefined && (x.whole || x.bitLength === 1) && x.bitLength < 512 : x instanceof Fn ? x.fields === undefined : x instanceof Quoted || isPrimitive(x);
+  } catch (e) {
+    if (e === WEAKER) return false;
+    throw e;
+  }
+}
+
 /** Thrown where a value is needed that is not worked out. */
 class NotWorkedOut {
   constructor(readonly value: Lazy) {}
@@ -409,12 +427,11 @@ function contentTaken(v: V | undefined, kind: Kind, made: Made, reads: Reads): u
   }
   if (kind !== "any") return refuse();
   if (v instanceof Quoted && v.inner instanceof Sym) return v.inner;
-  if (v instanceof Fn) {
+  if (v instanceof Fn || isPrimitive(v)) {
     const code = handedOver(v, made);
     reads.read(code);
     return code;
   }
-  if (v instanceof Prim || v instanceof KernelPrim) throw new NotHanded("a primitive, as a value");
   if (v instanceof Struct) {
     // An entry is taken when it is read: one that is not worked out, or not taken, stands in the way of nothing else.
     const entry = (e: V): unknown => waiting(e, made, reads);

@@ -9,7 +9,7 @@
 
 export type Mode = "numbers" | "bigint";
 
-const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, tally } = HOST;
+const COMMON = `const { INEXACT, REFUSE, Sym, kinds, property, properties, spelling, symbolNamed, isPrimitive, atHand, tally } = HOST;
 // The steps left (Fuel, in index.ts). Work on bits costs one for each 64, as on the machine.
 const FUEL = HOST.fuel;
 function charge(bits) { if (bits >= 64) FUEL.spend(Math.floor(bits / 64)); }
@@ -21,8 +21,8 @@ function T(n) {
   tally.set(n, c === undefined ? 1 : c + 1);
 }
 
-// What is evaluated when first needed.
-class Thunk { constructor(f) { this.f = f; this.v = undefined; } }
+// What is evaluated when first needed. \`from\`: what the kernel handed over, where it did; \`looked\`: whether that was at hand was asked.
+class Thunk { constructor(f) { this.f = f; this.v = undefined; this.from = undefined; this.looked = false; } }
 function force(t) {
   if (t.v === undefined) { t.v = t.f(); t.f = null; }
   return t.v;
@@ -30,7 +30,9 @@ function force(t) {
 function F(x) { return x instanceof Thunk ? force(x) : x; }
 
 class Float { constructor(x) { this.x = x; } }
-class Code { constructor(code, arity) { this.code = code; this.arity = arity; } }
+// \`now\`, where it has one, gives its value from arguments that are at hand, and undefined where that takes more than
+// a little work. An argument that is not at hand is undefined. It takes them without the fields it does not look at.
+class Code { constructor(code, arity, now) { this.code = code; this.arity = arity; this.now = now; } }
 function code(f, arity) { return f instanceof Code && f.arity === arity ? f.code : R(); }
 
 // A structure with keys has a property for each, and their names in order. A list has its items: the
@@ -182,9 +184,16 @@ function floatText(x) { return x !== x ? "nan" : x === Infinity ? "inf" : x === 
 
 // What can be told without evaluating anything, and undefined where it cannot: an entry or an argument
 // that is already there to be worked out is, so what is put off does not pile up.
-function seen(x) { return x instanceof Thunk ? x.v : x; }
+function seen(x) { return x instanceof Thunk ? x.v === undefined && x.from !== undefined && !x.looked ? look(x) : x.v : x; }
+function look(x) {
+  x.looked = true;
+  return atHand(x.from) ? force(x) : undefined;
+}
+function itemSeen(o, at) { return o instanceof List && (typeof at === "number" || typeof at === "bigint") && at >= 0 && at < o.length ? seen(o.items[Number(at)]) : undefined; }
 function ifSeen(c, a, b) { return c === true ? a : c === false ? b : undefined; }
 function sameSeen(a, b) { return typeof a !== "object" && typeof a === typeof b && a !== undefined ? a === b : undefined; }
+function nothing() { return undefined; }
+function nowOf(f, arity) { return f instanceof Code && f.arity === arity && f.now !== undefined ? f.now : nothing; }
 function joinSeen(a, b) { return typeof a === "string" && typeof b === "string" && a.length + b.length <= 1024 ? a + b : undefined; }
 function floatSeen(a, b, f) { return a instanceof Float && b instanceof Float ? f(a.x, b.x) : undefined; }
 `;
@@ -241,12 +250,14 @@ function heldAt(x, name) {
 function heldIn(x, name) { return name instanceof Sym ? F(heldAt(x, name)) : R(); }
 // A field written again keeps its place among the others.
 function again(x, name, held) { return x.name === name ? new Carrying(x.value, name, held, x.rest) : new Carrying(x.value, x.name, x.held, again(x.rest, name, held)); }
+// What carries no field: the machine refutes one written on it.
+function bare(x) { return x instanceof Sym || (x instanceof Code && isPrimitive(x.from)); }
 function carry(x, name, held) {
-  if (x instanceof Sym) R();
+  if (bare(x)) R();
   if (!(x instanceof Carrying)) return new Carrying(x, name, held, undefined);
   return heldAt(x, name) === undefined ? new Carrying(x.value, name, held, x) : again(x, name, held);
 }
-function carrySeen(x, name, held) { return x === undefined || x instanceof Sym ? undefined : carry(x, name, held); }
+function carrySeen(x, name, held) { return x === undefined || bare(x) ? undefined : carry(x, name, held); }
 function heldSeen(x, name, otherwise) {
   if (x === undefined) return undefined;
   const held = heldAt(x, name);
