@@ -43,6 +43,6 @@
 
 ## To discuss later: lazy arguments, effects and cells
 - **Lazy arguments:** pass a memoized thunk where eager evaluation is not safe.
-- **Effects:** first let the machine perform them and call compiled pure parts between them.
+- **Effects:** first let the machine perform them and call compiled pure parts between them. That is so now; what may come next is drafted in `compile/EFFECTS.md`.
 - **Cells:** where compiled code must wait, emit a generator that yields the cell. The machine's frames are already generators, so this may fit; it costs speed, so only for functions that can wait.
 - **Also later:** observers, and caching so short programs do not get slower.

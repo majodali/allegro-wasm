@@ -53,11 +53,13 @@ written (`compile/instances.ts`).
 
 1. An entry of an answer that nothing has read, given back still put off.
 2. A function made in compiled code given back in an answer. It goes to the machine now.
-3. Effects, to be discussed first: of 148 `m4` functions 8 are not compiled. Three write output, three use `then`,
+3. Effects: a design is drafted in `compile/EFFECTS.md`, with four decisions for the user. Nothing of it is built. Of 148 `m4` functions 8 are not compiled. Three write output, three use `then`,
    and two call a module. All `m4` calls that are handed what is not compiled are handed a function that writes output.
 4. Work done early (`now`, `compile/README.md`, "Functions handed over") for a function that is made in compiled code and reads
    one around it. In a long fold its calls still pile up, until the machine takes over.
-5. Later: deep recursion, and the Wasm decision (step 5 of the plan).
+5. Compile less where it does not pay: of the 1.5 to 2.6 s an `m4` program takes, the machine evaluates for about 15 ms, and
+   the variant `compiled` for 150 to 220 ms, mostly compiling.
+6. Later: deep recursion, and the Wasm decision (step 5 of the plan).
 
 **Open:**
 
